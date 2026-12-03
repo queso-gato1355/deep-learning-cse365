@@ -15,6 +15,7 @@ distill_weight: 6.0   # Ultralytics `dis` (only for runs with a teacher)
 colab_overrides:
   cache: false
   workers: 2
+  batch: 16        # fixed instead of AutoBatch, so every run on a T4 (16 GB) uses the same batch
 quick:                # pipeline check only: 5% of training images, 3 epochs, separate output folder
   fraction: 0.05
   epochs: 3
