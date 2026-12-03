@@ -57,6 +57,23 @@ MWPD has no weather labels. The manual normal/rainy and lighting tags are in
 `data/processed/mwpd/weather_tags.csv`; `make tag` rebuilds the review page
 `outputs/tag_weather.html`. The split lists under `data/processed/splits/` are committed so splits can be compared across machines.
 
+## Trained weights
+
+Trained weights are not in git. They are attached to the GitHub release
+[`weights-v1`](https://github.com/queso-gato1355/deep-learning-cse365/releases/tag/weights-v1)
+as `pothole_weights_s42.zip` (140.6 MB, SHA-256
+`8255b899e7d824d188ce3e7342e3050e86763aad49b6a05d2b550c1a26fb7373`). The zip holds the 11 seed-42 runs, each
+with `weights/best.pt`, `run_meta.json`, `args.yaml` and `results.csv`, laid out under `outputs/runs/`.
+
+1. Download `pothole_weights_s42.zip` from the release.
+2. Extract it in the repository root, so that files land in `outputs/runs/<run_id>/...`
+   (`unzip pothole_weights_s42.zip` or `Expand-Archive pothole_weights_s42.zip -DestinationPath .`).
+3. Optionally verify the checksum: `sha256sum pothole_weights_s42.zip` or `Get-FileHash pothole_weights_s42.zip`.
+
+The evaluation scripts (`src/eval/`) and `notebooks/03_phase3_evaluation.ipynb` find runs through
+`outputs/runs/*/run_meta.json` and load `weights/best.pt` next to it, so no retraining is needed. Pretrained base
+weights (`yolo26n.pt`, `rtdetr-l.pt`, ...) are downloaded by Ultralytics on first use.
+
 ## Layout
 
 ```
