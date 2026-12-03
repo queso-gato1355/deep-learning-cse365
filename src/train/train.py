@@ -9,6 +9,8 @@ Usage:
                                                          # training finished but the process died
 
 Weights land in ``outputs/runs/{run_id}/weights/best.pt`` plus a ``run_meta.json`` summary.
+An interrupted run continues from its ``last.pt`` when the same command is run again (``--force``
+starts it over).
 On Google Colab, ``colab_overrides`` from ``configs/train.yaml`` replace the matching settings.
 Pretrained weights are downloaded once into ``outputs/weights/`` (git-ignored).
 ``--offline`` skips the weight and AMP-check downloads and disables plots: use it only to test the
@@ -308,7 +310,53 @@ def write_meta(
     return meta
 
 
-def finalize_one(r: Run, runs_dir: Path, quick: bool) -> dict | None:
+def checkpoint_state(run_dir: Path) -> str:
+    """Tell how far an unfinished run got, from its ``last.pt``.
+
+    Ultralytics strips the optimizer and sets ``epoch`` to -1 once training is over.
+
+    Args:
+        run_dir: The run's output folder.
+
+    Returns:
+        ``"none"`` (start fresh), ``"partial"`` (can be resumed) or ``"trained"`` (all epochs done).
+    """
+    last = run_dir / "weights" / "last.pt"
+    if not (last.exists() and (run_dir / "results.csv").exists()):
+        return "none"
+    try:
+        ckpt = torch.load(last, map_location="cpu", weights_only=False)
+    except Exception as e:  # e.g. file cut off when the runtime died
+        log.warning("%s is unreadable (%s): starting this run again", last, e)
+        return "none"
+    epoch = ckpt.get("epoch", -1)
+    if epoch < 0 or epoch + 1 >= ckpt["train_args"]["epochs"]:
+        return "trained"
+    return "partial"
+
+
+def resume_one(r: Run, tcfg: dict, runs_dir: Path, quick: bool) -> dict | None:
+    """Continue an interrupted run from its ``last.pt`` (same batch, optimizer and epoch count).
+
+    Args:
+        r: Run spec.
+        tcfg: ``configs/train.yaml``.
+        runs_dir: Output root.
+        quick: Pipeline-check mode.
+
+    Returns:
+        The run summary written to ``run_meta.json``.
+    """
+    from ultralytics import RTDETR, YOLO, settings
+
+    settings.update({"sync": False})
+    model_cls = RTDETR if "rtdetr" in r.cfg else YOLO
+    model = model_cls(str(runs_dir / r.run_id / "weights" / "last.pt"))
+    model.train(resume=True, data=r.data_yaml, workers=tcfg["workers"], cache=tcfg["cache"])
+    return finalize_one(r, runs_dir, quick, {"resumed": True})
+
+
+def finalize_one(r: Run, runs_dir: Path, quick: bool, extra: dict | None = None) -> dict | None:
     """Write ``run_meta.json`` for a run whose training finished but whose process died after.
 
     Ultralytics saves ``best.pt`` and ``results.csv`` before its final validation, so a run killed
@@ -320,6 +368,7 @@ def finalize_one(r: Run, runs_dir: Path, quick: bool) -> dict | None:
         r: Run spec.
         runs_dir: Output root.
         quick: Pipeline-check mode.
+        extra: Fields to record instead of ``finalized_after_crash``.
 
     Returns:
         The summary, or None if the run has no ``best.pt``/``results.csv``.
@@ -329,12 +378,16 @@ def finalize_one(r: Run, runs_dir: Path, quick: bool) -> dict | None:
         return None
     res = pd.read_csv(run_dir / "results.csv")
     res.columns = [c.strip() for c in res.columns]
-    wall = float(res["time"].iloc[-1]) if "time" in res.columns else 0.0
+    wall = 0.0
+    if "time" in res.columns:  # restarts from 0 after a resume: add up the last value of each part
+        t = res["time"]
+        wall = float(t[t.shift(-1, fill_value=-1) < t].sum())
     pretrained = None
     if r.weights:
         loaded, total = transferred_items(r.cfg, r.weights)
         pretrained = f"{loaded}/{total}"
-    return write_meta(r, run_dir, wall, pretrained, quick, False, {"finalized_after_crash": True})
+    extra = extra or {"finalized_after_crash": True}
+    return write_meta(r, run_dir, wall, pretrained, quick, False, extra)
 
 
 def main() -> None:
@@ -408,8 +461,15 @@ def main() -> None:
         if (runs_dir / r.run_id / "run_meta.json").exists() and not args.force:
             log.info("[%s] already finished - skipped (use --force to retrain)", r.run_id)
             continue
-        log.info("[%s] training (%s)", r.run_id, r.exp)
-        meta = train_one(r, tcfg, runs_dir, args.quick, args.offline)
+        state = "none" if args.force else checkpoint_state(runs_dir / r.run_id)
+        log.info("[%s] training (%s), checkpoint: %s", r.run_id, r.exp, state)
+        meta = None
+        if state == "partial":
+            meta = resume_one(r, tcfg, runs_dir, args.quick)
+        elif state == "trained":
+            meta = finalize_one(r, runs_dir, args.quick)
+        if meta is None:
+            meta = train_one(r, tcfg, runs_dir, args.quick, args.offline)
         log.info(
             "[%s] done: val mAP50 %.3f, mAP50-95 %.3f, %d epochs, %.2f h",
             r.run_id,
