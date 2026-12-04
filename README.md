@@ -59,16 +59,20 @@ MWPD has no weather labels. The manual normal/rainy and lighting tags are in
 
 ## Trained weights
 
-Trained weights are not in git. They are attached to the GitHub release
-[`weights-v1`](https://github.com/queso-gato1355/deep-learning-cse365/releases/tag/weights-v1)
-as `pothole_weights_s42.zip` (140.6 MB, SHA-256
-`8255b899e7d824d188ce3e7342e3050e86763aad49b6a05d2b550c1a26fb7373`). The zip holds the 11 seed-42 runs, each
-with `weights/best.pt`, `run_meta.json`, `args.yaml` and `results.csv`, laid out under `outputs/runs/`.
+Trained weights are not in git. They are attached to GitHub releases, one zip per seed:
 
-1. Download `pothole_weights_s42.zip` from the release.
+| Seed | Release | File | Runs | SHA-256 |
+|---|---|---|---|---|
+| 42 | [`weights-v1`](https://github.com/queso-gato1355/deep-learning-cse365/releases/tag/weights-v1) | `pothole_weights_s42.zip` (140.6 MB) | 11 | `8255b899e7d824d188ce3e7342e3050e86763aad49b6a05d2b550c1a26fb7373` |
+| 43 | [`weights-v1-s43`](https://github.com/queso-gato1355/deep-learning-cse365/releases/tag/weights-v1-s43) | `pothole_weights_s43.zip` (79.6 MB) | 10 | `3677e258d29a2252b014457eb3aca60c4d7247bf3957fd3f7eb32728ac47fe23` |
+
+Each run has `weights/best.pt`, `run_meta.json`, `args.yaml` and `results.csv`, laid out under `outputs/runs/`.
+RT-DETR (`rtdetr-l`) is an accuracy reference trained with seed 42 only, so seed 43 has one run fewer.
+
+1. Download the zip for the seed you need (or both; they do not overlap).
 2. Extract it in the repository root, so that files land in `outputs/runs/<run_id>/...`
-   (`unzip pothole_weights_s42.zip` or `Expand-Archive pothole_weights_s42.zip -DestinationPath .`).
-3. Optionally verify the checksum: `sha256sum pothole_weights_s42.zip` or `Get-FileHash pothole_weights_s42.zip`.
+   (`unzip pothole_weights_s43.zip` or `Expand-Archive pothole_weights_s43.zip -DestinationPath .`).
+3. Optionally verify the checksum: `sha256sum pothole_weights_s43.zip` or `Get-FileHash pothole_weights_s43.zip`.
 
 The evaluation scripts (`src/eval/`) and `notebooks/03_phase3_evaluation.ipynb` find runs through
 `outputs/runs/*/run_meta.json` and load `weights/best.pt` next to it, so no retraining is needed. Pretrained base
