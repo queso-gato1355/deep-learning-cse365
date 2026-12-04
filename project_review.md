@@ -105,6 +105,6 @@
 
 - 테스트 결과: `outputs/results/results.csv`
 - 효율 표: `outputs/tables/tab_efficiency.csv`
-- 미탐률 표: `outputs/tables/tab_missed_s42.csv`
+- 미탐률 표: `outputs/seed42/tab_missed_s42.csv`
 - 학습 설정: `configs/train.yaml`, `configs/experiments.yaml`
 - 제안서: `slides/proposal.tex`
