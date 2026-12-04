@@ -25,7 +25,7 @@ experiments:
     desc: "Input resolution (train and test at the same size)"
     models: [yolo26n]
     data: rdd
-    imgsz: [480, 320]
+    imgsz: [960, 480, 320]   # 960: more pixels per pothole, still fewer FLOPs than yolo26s at 640
     seeds: [42, 43, 44]
   E3:
     desc: "Road-region crop: same pixels per pothole, ~40% fewer FLOPs at inference"

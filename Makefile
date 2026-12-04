@@ -22,7 +22,7 @@ help:
 	@echo "make proposal  - build slides/proposal.pdf"
 	@echo "make kernel    - register deep_learning as Jupyter kernel 'deep_learning'"
 	@echo "make notebook  - rebuild and execute notebooks/01_model_overview.ipynb"
-	@echo "make notebooks - regenerate notebooks 02 (training) and 03 (evaluation), saved without outputs"
+	@echo "make notebooks - regenerate notebooks 02 (training), 03 (evaluation) and 04 (error analysis), saved without outputs"
 	@echo "make eval      - Phase 3: evaluate (accuracy, cached) + speed (timing) + aggregate (tables, figures) + visualize (example boxes, layer maps)"
 	@echo "make tag       - rebuild outputs/tag_weather.html (manual MWPD weather tags)"
 	@echo "ARGS='--dry-run' or ARGS='--force' are passed to every Phase-1 script"
@@ -82,6 +82,7 @@ train:
 notebooks:
 	$(PY) notebooks/build_02_phase2_training.py
 	$(PY) notebooks/build_03_phase3_eval.py
+	$(PY) notebooks/build_04_error_analysis.py
 
 evaluate:
 	$(PY) -m src.eval.evaluate $(ARGS)

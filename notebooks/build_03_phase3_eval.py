@@ -206,7 +206,7 @@ else:
 """),
     md(r"""## 6. 집계 (`src/eval/aggregate.py`)
 
-표는 `outputs/tables/tab_accuracy|tab_robustness|tab_efficiency|tab_missed.{csv,tex}`, 그림은 `outputs/figures/fig_pareto|fig_pareto_mAP50|fig_robustness|fig_miss_rate.{pdf,png}`로 저장되어 보고서에 바로 들어갑니다.
+표는 `outputs/tables/tab_accuracy|tab_robustness|tab_efficiency.{csv,tex}`, 그림은 `outputs/figures/fig_pareto|fig_robustness.{pdf,png}`로 저장되어 보고서에 바로 들어갑니다.
 """),
     code(r"""if res is not None:
     _ = run("src.eval.aggregate")
@@ -243,14 +243,6 @@ else:
         if r["mAP50-95 (A)"] > best:
             front.append(c); best = r["mAP50-95 (A)"]
     print(f"파레토 프런트 ({x} 기준, 가벼운 순):", " → ".join(front))
-"""),
-    md(r"""### 같은 그래프를 mAP50으로
-
-위 그래프의 세로축은 mAP50-95(박스 위치까지 엄격하게 채점)입니다. 아래는 겹침 50% 이상이면 맞힌 것으로 보는 **mAP50** 기준입니다.
-"""),
-    code(r"""if res is not None:
-    eff50 = eff.assign(**{"mAP50 (A)": agg.seed_stats(res, "mAP50", "A")["mean"]})
-    fig = agg.fig_pareto(eff50, metric="mAP50"); plt.show()
 """),
     md(r"""## 8. RQ2 — 어떤 경량화 방법이 가장 싸게 먹히나
 
@@ -323,64 +315,6 @@ else:
             ax.text(c, r, f"{v:.0%}", ha="center", va="center", fontsize=7, color="white" if v > 0.6 else "black")
         ax.set_title("mAP50 하락률 (진할수록 많이 떨어짐)"); fig.colorbar(im, ax=ax, fraction=0.03)
         plt.tight_layout(); plt.show()
-"""),
-    md(r"""### 미탐률 — 실제로 있는 포트홀을 없다고 판단한 비율
-
-**미탐률 = 놓친 포트홀(FN) ÷ 실제 포트홀 전체 = 1 − Recall** (표의 `missed_pct`, %). 각 run의 고정 confidence 임계값에서, 정답과 50% 이상 겹치는 예측이 없으면 놓친 것으로 셉니다.
-임계값이 낮은 모델은 덜 놓치는 대신 오탐이 늘 수 있으므로 Precision과 함께 봅니다. 시드가 여러 개면 평균입니다.
-그래프는 테스트셋 A 기준이며 **왼쪽 아래**일수록 좋습니다 (가볍고 덜 놓침).
-"""),
-    code(r"""if res is not None:
-    missed = agg.missed_table(res)
-    display(missed)
-    eff_miss = eff.assign(**{"Miss rate (%) (A)": missed["A_missed_pct"]})
-    fig = agg.fig_pareto(eff_miss, metric="Miss rate (%)", lower_better=True); plt.show()
-"""),
-    md(r"""### 확신도 기준을 낮추면 — 덜 놓치는 대신 오탐이 얼마나 느나
-
-지금 임계값은 검증셋에서 **F1**(정밀도와 재현율의 균형)이 최대인 값입니다. 여기서는 재현율을 더 중시하는 **F2** 기준과 비교합니다 (`src/eval/threshold.py`).
-- 두 임계값 모두 **검증셋에서만** 정합니다. 모델은 그대로라서 mAP는 변하지 않습니다.
-- `missed_pct` = 미탐률(%), `false_alarms` = 오탐 수, `precision_pct` = 정밀도(%)
-- 결과는 `tab_threshold_s42.csv`에만 저장되고, 다른 표와 그래프는 F1 기준 그대로입니다.
-
-저장된 예측(`outputs/eval/preds`)을 쓰므로 GPU가 필요 없습니다. 예측이 없으면 이미 저장된 표를 보여 줍니다.
-"""),
-    code(r"""if any((ROOT / ECFG["paths"]["preds"]).glob("*/val.npz")):
-    _ = run("src.eval.threshold", ["--seed", "42"])
-f = ROOT / ECFG["paths"]["tables"] / "tab_threshold_s42.csv"
-if not f.exists():
-    print("예측 결과가 없어 계산할 수 없습니다. 4번에서 평가를 먼저 실행하세요.")
-else:
-    thr = pd.read_csv(f)
-    print("테스트셋 A: F1 기준 → F2 기준")
-    display(thr[thr["testset"] == "A"].pivot(
-        index="config", columns="criterion", values=["conf_thr", "missed_pct", "false_alarms", "precision_pct"]))
-"""),
-    md(r"""### 모든 모델이 놓친 포트홀 — 데이터가 어려운가, 모델 차이인가
-
-포트홀마다 **몇 개 모델이 찾았는지** 셉니다 (`src/eval/common_misses.py`).
-- **모두 놓침**이 많다 → 작거나 모호한 포트홀처럼 *데이터 자체가 어려움*
-- **일부만 찾음**이 많다 → *모델마다 잘 찾는 포트홀이 다름* (학습·구조로 개선할 여지)
-
-저장된 예측(`outputs/eval/preds`)을 쓰므로 GPU가 필요 없습니다. 예측이 없으면 이미 저장된 표를 보여 줍니다.
-"""),
-    code(r"""if any((ROOT / ECFG["paths"]["preds"]).glob("*/A.npz")):
-    _ = run("src.eval.common_misses", ["--seed", "42"])
-f = ROOT / ECFG["paths"]["tables"] / "tab_common_misses_s42.csv"
-if not f.exists():
-    print("예측 결과가 없어 계산할 수 없습니다. 4번에서 평가를 먼저 실행하세요.")
-else:
-    common = pd.read_csv(f)
-    display(common)
-    share = common[common["size"] == "all"].set_index("testset")
-    names = {"missed_by_all_pct": "모두 놓침", "found_by_some_pct": "일부만 찾음", "found_by_all_pct": "모두 찾음"}
-    ax = share[list(names)].rename(columns=names).plot.barh(
-        stacked=True, figsize=(9, 0.5 * len(share) + 1.8), color=["#08519c", "#6baed6", "#d6e6f4"], edgecolor="w")
-    for c, ink in zip(ax.containers, ["w", "k", "k"]):
-        ax.bar_label(c, labels=[f"{v:.0f}%" if v >= 5 else "" for v in c.datavalues], label_type="center", color=ink, fontsize=8)
-    ax.invert_yaxis(); ax.set_xlim(0, 100); ax.set_xlabel("실제 포트홀 중 비율 (%)"); ax.set_ylabel("테스트셋")
-    ax.legend(ncol=3, fontsize=8, loc="lower center", bbox_to_anchor=(0.5, 1.0), frameon=False)
-    plt.tight_layout(); plt.show()
 """),
     md(r"""## 10. 크기별 AP와 FP16
 

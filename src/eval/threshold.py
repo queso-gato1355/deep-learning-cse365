@@ -5,7 +5,8 @@ where F2 is highest (recall counts more than precision), again on the val set on
 are then compared on the test sets. mAP does not depend on the threshold, so it does not change.
 
 Uses the predictions cached by ``evaluate.py`` (``outputs/eval/preds``), so no GPU is needed.
-Writes ``outputs/tables/tab_threshold_s{seed}.csv``; ``results.csv`` is not touched.
+Writes ``outputs/tables/tab_threshold_s{seed}.csv`` and ``outputs/figures/fig_threshold_s{seed}.*``
+(test set A); ``results.csv`` is not touched.
 
 Usage:
     python -m src.eval.threshold              # seed 42, all test sets
@@ -15,10 +16,13 @@ Usage:
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from src.eval.aggregate import place_labels
 from src.eval.evaluate import match
 from src.utils.common import base_parser, load_config, project_path, setup_logging
 
@@ -44,6 +48,39 @@ def best_thresholds(val: dict[str, np.ndarray]) -> dict[str, float]:
         name: float(x[((1 + b**2) * p * r / (b**2 * p + r + 1e-16)).argmax()])
         for name, b in BETAS.items()
     }
+
+
+def fig_threshold(table: pd.DataFrame, out: Path | None = None) -> plt.Figure:
+    """Miss rate vs false alarms on A: one line per model, from its F1 to its F2 threshold.
+
+    Args:
+        table: Rows written by :func:`main`.
+        out: Save path stem (``.pdf`` and ``.png``), or ``None``.
+
+    Returns:
+        Figure.
+    """
+    a = table[table["testset"] == "A"]
+    d = a.pivot(index="config", columns="criterion", values=["false_alarms", "missed_pct"])
+    x, y = d["false_alarms"], d["missed_pct"]
+    fig, ax = plt.subplots(figsize=(8, 5.5))
+    ax.plot(x[["F1", "F2"]].T, y[["F1", "F2"]].T, color="0.75", lw=1, zorder=1)
+    ax.scatter(x["F1"], y["F1"], s=40, fc="w", ec="tab:blue", zorder=3, label="F1 threshold (now)")
+    ax.scatter(x["F2"], y["F2"], s=40, color="tab:blue", zorder=3, label="F2 threshold")
+    for c in d.index:
+        xy = (x.loc[c, "F2"], y.loc[c, "F2"])
+        ax.annotate(c, xy, fontsize=7, xytext=(3, 3), textcoords="offset points")
+    ax.margins(x=0.12)
+    ax.set_xlabel("False alarms on A")
+    ax.set_ylabel("Miss rate (%) on A")
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8, loc="upper right")
+    fig.tight_layout()
+    place_labels(ax)
+    if out:
+        for ext in ("pdf", "png"):
+            fig.savefig(out.with_suffix(f".{ext}"), dpi=200, bbox_inches="tight")
+    return fig
 
 
 def main() -> None:
@@ -101,6 +138,9 @@ def main() -> None:
     f = project_path(ecfg["paths"]["tables"]) / f"tab_threshold_s{args.seed}{sfx}.csv"
     out.to_csv(f, index=False)
     log.info("Wrote %s", f)
+    if (out["testset"] == "A").any():
+        figs = project_path(ecfg["paths"]["figures"])
+        fig_threshold(out, figs / f"fig_threshold_s{args.seed}{sfx}")
 
 
 if __name__ == "__main__":

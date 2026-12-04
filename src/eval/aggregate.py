@@ -29,6 +29,7 @@ ORDER = [  # efficiency-ladder order used in every table
     "yolov8s_rdd_640",
     "yolo26n_rdd_640",
     "yolo26s_rdd_640",
+    "yolo26n_rdd_960",
     "yolo26n_rdd_480",
     "yolo26n_rdd_320",
     "yolo26n_crop60_640",
