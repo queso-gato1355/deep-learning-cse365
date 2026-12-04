@@ -174,6 +174,29 @@ def robustness_table(res: pd.DataFrame) -> pd.DataFrame:
     return t[cols].sort_index(key=order_key)
 
 
+def missed_table(res: pd.DataFrame) -> pd.DataFrame:
+    """Potholes not found (false negatives) per configuration and test set, averaged over seeds.
+
+    Counted at each run's val-fixed confidence threshold and IoU 0.5: ``n_gt * (1 - recall)``.
+
+    Args:
+        res: Per-run results.
+
+    Returns:
+        Table indexed by configuration with ``{set}_total``, ``{set}_missed``, ``{set}_missed_pct``.
+    """
+    d = res[res["precision"] == "fp32"].copy()
+    d["missed"] = (d["n_gt"] * (1 - d["R"])).round()
+    out = {}
+    for s in SETS:
+        g = d[d["testset"] == s].groupby("config")[["n_gt", "missed"]].mean()
+        if not g.empty:
+            out[f"{s}_total"] = g["n_gt"].astype(int)
+            out[f"{s}_missed"] = g["missed"]
+            out[f"{s}_missed_pct"] = (100 * g["missed"] / g["n_gt"]).round(1)
+    return pd.DataFrame(out).sort_index(key=order_key)
+
+
 def efficiency_table(res: pd.DataFrame, spd: pd.DataFrame) -> pd.DataFrame:
     """Cost (params, effective GFLOPs, latency) next to accuracy, incl. the FP16 accuracy change.
 
@@ -236,30 +259,61 @@ def save(df: pd.DataFrame, name: str, tables: Path, floatfmt: str = "%.3f") -> N
     )
 
 
-def fig_pareto(eff: pd.DataFrame, out: Path | None = None) -> plt.Figure:
-    """Accuracy vs cost: mAP50-95 on A against GFLOPs, GPU FP16 latency and CPU latency.
+def place_labels(ax: plt.Axes) -> None:
+    """Move each point label to the spot around its point that overlaps other labels the least.
 
     Args:
-        eff: Output of :func:`efficiency_table`.
+        ax: Axes whose texts are offset-point annotations.
+    """
+    ax.figure.canvas.draw()
+    placed = [ax.get_legend().get_window_extent()] if ax.get_legend() else []
+    spots = [("left", (3, 3)), ("left", (6, -3)), ("left", (3, -10)), ("right", (-6, -3))]
+
+    def cost(t: plt.Annotation, ha: str, xy: tuple[int, int]) -> float:
+        t.set_ha(ha)
+        t.set_position(xy)
+        b = t.get_window_extent()
+        inter = [b.intersection(b, p) for p in placed]
+        outside = b.x0 < ax.bbox.x0 or b.x1 > ax.bbox.x1 or b.y0 < ax.bbox.y0
+        return sum(i.width * i.height for i in inter if i) + 1e6 * outside
+
+    for t in sorted(ax.texts, key=lambda t: -t.xy[1]):
+        ha, xy = min(spots, key=lambda s: cost(t, *s))
+        cost(t, ha, xy)  # apply the chosen spot
+        placed.append(t.get_window_extent())
+
+
+def fig_pareto(
+    eff: pd.DataFrame,
+    out: Path | None = None,
+    metric: str = "mAP50-95",
+    lower_better: bool = False,
+) -> plt.Figure:
+    """Accuracy or errors (``metric`` on A) vs GFLOPs, GPU FP16 latency and CPU latency.
+
+    Args:
+        eff: Output of :func:`efficiency_table`, with a ``"{metric} (A)"`` column.
         out: Save path stem (``.pdf`` and ``.png``), or ``None``.
+        metric: Metric on the y axis.
+        lower_better: The metric counts errors, so the Pareto front runs along the bottom.
 
     Returns:
         Figure.
     """
+    y = f"{metric} (A)"
     xs = [c for c in ["GFLOPs_eff", "GPU FP16 ms", "CPU FP32 ms"] if c in eff] or ["params_M"]
     fig, axes = plt.subplots(1, len(xs), figsize=(5 * len(xs), 4), squeeze=False)
     for ax, x in zip(axes[0], xs, strict=True):
-        d = eff.dropna(subset=[x, "mAP50-95 (A)"]).sort_values(x)
-        ax.scatter(d[x], d["mAP50-95 (A)"], s=40, zorder=3)
+        d = eff.dropna(subset=[x, y]).sort_values(x)
+        ax.scatter(d[x], d[y], s=40, zorder=3)
         for c, r in d.iterrows():
-            ax.annotate(
-                c, (r[x], r["mAP50-95 (A)"]), fontsize=7, xytext=(3, 3), textcoords="offset points"
-            )
+            ax.annotate(c, (r[x], r[y]), fontsize=7, xytext=(3, 3), textcoords="offset points")
         front, best = [], -np.inf  # Pareto front: cheaper and at least as accurate
+        sign = -1 if lower_better else 1
         for _, r in d.iterrows():
-            if r["mAP50-95 (A)"] > best:
-                front.append((r[x], r["mAP50-95 (A)"]))
-                best = r["mAP50-95 (A)"]
+            if sign * r[y] > best:
+                front.append((r[x], r[y]))
+                best = sign * r[y]
         if front:
             ax.step(
                 *zip(*front, strict=True),
@@ -270,10 +324,12 @@ def fig_pareto(eff: pd.DataFrame, out: Path | None = None) -> plt.Figure:
                 label="Pareto front",
             )
         ax.set_xlabel(x.replace("_eff", " (actual input)"))
-        ax.set_ylabel("mAP50-95 on A")
+        ax.set_ylabel(f"{metric} on A")
         ax.grid(alpha=0.3)
-        ax.legend(fontsize=7, loc="lower right")
+        ax.legend(fontsize=7, loc="upper right" if lower_better else "lower right")
     fig.tight_layout()
+    for ax in axes[0]:
+        place_labels(ax)
     if out:
         for ext in ("pdf", "png"):
             fig.savefig(out.with_suffix(f".{ext}"), dpi=200, bbox_inches="tight")
@@ -325,6 +381,7 @@ def main() -> None:
     acc = accuracy_table(res, ecfg["anchor"])
     rob = robustness_table(res)
     eff = efficiency_table(res, spd)
+    missed = missed_table(res)
     log.info("Accuracy on A:\n%s", acc.to_string())
     log.info("Robustness (mAP50, drops):\n%s", rob.round(3).to_string())
     log.info("Efficiency:\n%s", eff.round(3).to_string())
@@ -334,7 +391,12 @@ def main() -> None:
     save(rob, f"tab_robustness{sfx}", tables)
     save(eff, f"tab_efficiency{sfx}", tables)
     fig_pareto(eff, figs / f"fig_pareto{sfx}")
+    eff50 = eff.assign(**{"mAP50 (A)": seed_stats(res, "mAP50", "A")["mean"]})
+    fig_pareto(eff50, figs / f"fig_pareto_mAP50{sfx}", metric="mAP50")
     fig_robustness(rob, figs / f"fig_robustness{sfx}")
+    save(missed, f"tab_missed{sfx}", tables)
+    eff_miss = eff.assign(**{"Miss rate (%) (A)": missed["A_missed_pct"]})
+    fig_pareto(eff_miss, figs / f"fig_miss_rate{sfx}", "Miss rate (%)", lower_better=True)
     miss = missing(res)
     miss.to_csv(project_path(ecfg["paths"]["results"]).with_name(f"missing{sfx}.csv"), index=False)
     if miss.empty:

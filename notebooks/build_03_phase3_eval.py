@@ -206,7 +206,7 @@ else:
 """),
     md(r"""## 6. 집계 (`src/eval/aggregate.py`)
 
-표는 `outputs/tables/tab_accuracy|tab_robustness|tab_efficiency.{csv,tex}`, 그림은 `outputs/figures/fig_pareto|fig_robustness.{pdf,png}`로 저장되어 보고서에 바로 들어갑니다.
+표는 `outputs/tables/tab_accuracy|tab_robustness|tab_efficiency|tab_missed.{csv,tex}`, 그림은 `outputs/figures/fig_pareto|fig_pareto_mAP50|fig_robustness|fig_miss_rate.{pdf,png}`로 저장되어 보고서에 바로 들어갑니다.
 """),
     code(r"""if res is not None:
     _ = run("src.eval.aggregate")
@@ -243,6 +243,14 @@ else:
         if r["mAP50-95 (A)"] > best:
             front.append(c); best = r["mAP50-95 (A)"]
     print(f"파레토 프런트 ({x} 기준, 가벼운 순):", " → ".join(front))
+"""),
+    md(r"""### 같은 그래프를 mAP50으로
+
+위 그래프의 세로축은 mAP50-95(박스 위치까지 엄격하게 채점)입니다. 아래는 겹침 50% 이상이면 맞힌 것으로 보는 **mAP50** 기준입니다.
+"""),
+    code(r"""if res is not None:
+    eff50 = eff.assign(**{"mAP50 (A)": agg.seed_stats(res, "mAP50", "A")["mean"]})
+    fig = agg.fig_pareto(eff50, metric="mAP50"); plt.show()
 """),
     md(r"""## 8. RQ2 — 어떤 경량화 방법이 가장 싸게 먹히나
 
@@ -315,6 +323,18 @@ else:
             ax.text(c, r, f"{v:.0%}", ha="center", va="center", fontsize=7, color="white" if v > 0.6 else "black")
         ax.set_title("mAP50 하락률 (진할수록 많이 떨어짐)"); fig.colorbar(im, ax=ax, fraction=0.03)
         plt.tight_layout(); plt.show()
+"""),
+    md(r"""### 미탐률 — 실제로 있는 포트홀을 없다고 판단한 비율
+
+**미탐률 = 놓친 포트홀(FN) ÷ 실제 포트홀 전체 = 1 − Recall** (표의 `missed_pct`, %). 각 run의 고정 confidence 임계값에서, 정답과 50% 이상 겹치는 예측이 없으면 놓친 것으로 셉니다.
+임계값이 낮은 모델은 덜 놓치는 대신 오탐이 늘 수 있으므로 Precision과 함께 봅니다. 시드가 여러 개면 평균입니다.
+그래프는 테스트셋 A 기준이며 **왼쪽 아래**일수록 좋습니다 (가볍고 덜 놓침).
+"""),
+    code(r"""if res is not None:
+    missed = agg.missed_table(res)
+    display(missed)
+    eff_miss = eff.assign(**{"Miss rate (%) (A)": missed["A_missed_pct"]})
+    fig = agg.fig_pareto(eff_miss, metric="Miss rate (%)", lower_better=True); plt.show()
 """),
     md(r"""## 10. 크기별 AP와 FP16
 
