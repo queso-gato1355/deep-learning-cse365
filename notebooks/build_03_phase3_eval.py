@@ -336,6 +336,32 @@ else:
     eff_miss = eff.assign(**{"Miss rate (%) (A)": missed["A_missed_pct"]})
     fig = agg.fig_pareto(eff_miss, metric="Miss rate (%)", lower_better=True); plt.show()
 """),
+    md(r"""### 모든 모델이 놓친 포트홀 — 데이터가 어려운가, 모델 차이인가
+
+포트홀마다 **몇 개 모델이 찾았는지** 셉니다 (`src/eval/common_misses.py`).
+- **모두 놓침**이 많다 → 작거나 모호한 포트홀처럼 *데이터 자체가 어려움*
+- **일부만 찾음**이 많다 → *모델마다 잘 찾는 포트홀이 다름* (학습·구조로 개선할 여지)
+
+저장된 예측(`outputs/eval/preds`)을 쓰므로 GPU가 필요 없습니다. 예측이 없으면 이미 저장된 표를 보여 줍니다.
+"""),
+    code(r"""if any((ROOT / ECFG["paths"]["preds"]).glob("*/A.npz")):
+    _ = run("src.eval.common_misses", ["--seed", "42"])
+f = ROOT / ECFG["paths"]["tables"] / "tab_common_misses_s42.csv"
+if not f.exists():
+    print("예측 결과가 없어 계산할 수 없습니다. 4번에서 평가를 먼저 실행하세요.")
+else:
+    common = pd.read_csv(f)
+    display(common)
+    share = common[common["size"] == "all"].set_index("testset")
+    names = {"missed_by_all_pct": "모두 놓침", "found_by_some_pct": "일부만 찾음", "found_by_all_pct": "모두 찾음"}
+    ax = share[list(names)].rename(columns=names).plot.barh(
+        stacked=True, figsize=(9, 0.5 * len(share) + 1.8), color=["#08519c", "#6baed6", "#d6e6f4"], edgecolor="w")
+    for c, ink in zip(ax.containers, ["w", "k", "k"]):
+        ax.bar_label(c, labels=[f"{v:.0f}%" if v >= 5 else "" for v in c.datavalues], label_type="center", color=ink, fontsize=8)
+    ax.invert_yaxis(); ax.set_xlim(0, 100); ax.set_xlabel("실제 포트홀 중 비율 (%)"); ax.set_ylabel("테스트셋")
+    ax.legend(ncol=3, fontsize=8, loc="lower center", bbox_to_anchor=(0.5, 1.0), frameon=False)
+    plt.tight_layout(); plt.show()
+"""),
     md(r"""## 10. 크기별 AP와 FP16
 
 - **크기별 AP**: 포트홀 대부분이 작습니다. 해상도를 낮추거나(E2) 잘라내면(E3) 작은 포트홀이 먼저 손해를 보는지, P2(E4)가 작은 포트홀을 살리는지 봅니다.
