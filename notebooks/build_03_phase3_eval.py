@@ -336,6 +336,26 @@ else:
     eff_miss = eff.assign(**{"Miss rate (%) (A)": missed["A_missed_pct"]})
     fig = agg.fig_pareto(eff_miss, metric="Miss rate (%)", lower_better=True); plt.show()
 """),
+    md(r"""### 확신도 기준을 낮추면 — 덜 놓치는 대신 오탐이 얼마나 느나
+
+지금 임계값은 검증셋에서 **F1**(정밀도와 재현율의 균형)이 최대인 값입니다. 여기서는 재현율을 더 중시하는 **F2** 기준과 비교합니다 (`src/eval/threshold.py`).
+- 두 임계값 모두 **검증셋에서만** 정합니다. 모델은 그대로라서 mAP는 변하지 않습니다.
+- `missed_pct` = 미탐률(%), `false_alarms` = 오탐 수, `precision_pct` = 정밀도(%)
+- 결과는 `tab_threshold_s42.csv`에만 저장되고, 다른 표와 그래프는 F1 기준 그대로입니다.
+
+저장된 예측(`outputs/eval/preds`)을 쓰므로 GPU가 필요 없습니다. 예측이 없으면 이미 저장된 표를 보여 줍니다.
+"""),
+    code(r"""if any((ROOT / ECFG["paths"]["preds"]).glob("*/val.npz")):
+    _ = run("src.eval.threshold", ["--seed", "42"])
+f = ROOT / ECFG["paths"]["tables"] / "tab_threshold_s42.csv"
+if not f.exists():
+    print("예측 결과가 없어 계산할 수 없습니다. 4번에서 평가를 먼저 실행하세요.")
+else:
+    thr = pd.read_csv(f)
+    print("테스트셋 A: F1 기준 → F2 기준")
+    display(thr[thr["testset"] == "A"].pivot(
+        index="config", columns="criterion", values=["conf_thr", "missed_pct", "false_alarms", "precision_pct"]))
+"""),
     md(r"""### 모든 모델이 놓친 포트홀 — 데이터가 어려운가, 모델 차이인가
 
 포트홀마다 **몇 개 모델이 찾았는지** 셉니다 (`src/eval/common_misses.py`).
