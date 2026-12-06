@@ -41,6 +41,28 @@ visualize:
   layer_configs: [yolov8n_rdd_640, yolo26n_rdd_640, yolo26n-p2_rdd_640, yolo26n_crop60_640]
   layer_images: 2      # per-layer figures for the first N sample images
 
+# Ensembles (src/eval/ensemble.py): cached predictions of the member runs fused per image (WBF-style),
+# confidence threshold fixed on the val list as for single runs. No training, no GPU.
+# Either `configs` + `seeds` (one replicate per seed: every member uses that seed) or explicit
+# `runs` (a list of replicates, each a list of run ids). Results stay in their own files.
+ensemble:
+  iou: 0.55            # boxes of different members with IoU >= this are fused
+  max_det: 300         # kept per image after fusion (same cap as single-run prediction)
+  fusions: [or, avg, and]   # score rules (src/eval/ensemble.py docstring)
+  baselines: [yolo26n_rdd_640, yolo26s_rdd_640]   # cost-matched comparison (single models)
+  sets:
+    yolo26n_s42+s43:   # same model, different initial weights
+      runs: [[yolo26n_rdd_640_s42, yolo26n_rdd_640_s43]]
+    yolo26n_640+480:   # different input resolution
+      configs: [yolo26n_rdd_640, yolo26n_rdd_480]
+      seeds: [42, 43]
+    yolo26n_480+320:   # different resolution, both cheaper than the single 640 model
+      configs: [yolo26n_rdd_480, yolo26n_rdd_320]
+      seeds: [42, 43]
+    yolov8n+yolo26n:   # different architecture (NMS head vs NMS-free head)
+      configs: [yolov8n_rdd_640, yolo26n_rdd_640]
+      seeds: [42, 43]
+
 # Reference configuration for "n.s." marks and relative numbers (run_id without the seed).
 anchor: yolo26n_rdd_640
 # Results / tables / figures

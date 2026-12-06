@@ -32,6 +32,7 @@ cells = [
 | 7 | F1, F2 기준 비교 | 불필요 | 짧음 |
 | 8 | 모든 모델이 놓친 포트홀 예시와 원인 (A, C) | 불필요 | 짧음 |
 | 9 | 집계 다시 실행: 학습 곡선, FP16, 크기별 AP 그림 | 불필요 | 짧음 |
+| 10 | 같은 비용의 앙상블 vs 단일 모델 | 불필요 | 수 분 |
 
 **사용 규칙**
 - 위에서부터 순서대로 실행합니다. GPU가 필요한 1, 2번은 `RUN_... = False`가 기본이라 그냥 실행하면 건너뜁니다.
@@ -235,6 +236,44 @@ for name in ["fig_learning_curves", "fig_fp16", "fig_ap_by_size"]:
         display(Image(filename=str(png)))
     else:
         print(f"{name}: 없음 (위 로그 확인)")
+"""),
+    md(r"""## 10. 앙상블 — 작은 모델 2개가 큰 모델 1개보다 나은가
+
+6번 분석에서 테스트셋 A 포트홀의 절반 이상은 **일부 모델만** 찾았습니다. 그렇다면 모델을 합치면 더 찾을까요? 다만 이 프로젝트의 주제는 경량화이므로, **비용을 맞춰** `yolo26s` 단독과 비교합니다 (`src/eval/ensemble.py`, 설정은 `configs/eval.yaml`의 `ensemble`).
+
+| 앙상블 | 다양성의 원천 | 비용 (GFLOPs / CPU ms) |
+|---|---|---|
+| `yolo26n_s42+s43` | 초기값만 다름 | 11.7 / 23.1 |
+| `yolo26n_640+480` | 해상도 | 9.1 / 20.1 |
+| `yolo26n_480+320` | 해상도, 단일 `yolo26n`보다 가벼움 | 4.7 / 14.6 |
+| `yolov8n+yolo26n` | 구조 | 14.5 / 22.2 |
+| 비교: `yolo26s` 단독 | — | 22.4 / 22.9 |
+
+- **융합:** 이미지마다 모든 멤버의 박스를 확신도 순으로 모아, IoU 0.55 이상인 박스끼리 확신도 가중 평균으로 합칩니다. 합친 박스의 점수는 규칙 세 가지로 각각 계산합니다.
+
+| 규칙 | 점수 | 한 멤버만 찾은 박스 | 기대 |
+|---|---|---|---|
+| `or` | 멤버별 최고 확신도 중 최댓값 | 그대로 유지 | 미탐 감소, 오탐 증가 |
+| `avg` | 멤버별 최고 확신도의 평균 | 확신도 절반 | 중간 |
+| `and` | 평균, 단 모든 멤버가 찾은 박스만 | 버림 | 오탐 감소, 미탐 증가 |
+
+- **그림:** 색 = 앙상블, 모양 = 규칙(▲ or, ★ avg, ▼ and), 회색 = 단일 모델. 세 번째 칸은 정밀도-재현율로, 규칙에 따른 교환 관계를 보여 줍니다.
+- **공정성:** 확신도 기준은 단일 모델과 똑같이 **검증셋에서** 정합니다. 학습은 없고 저장된 예측만 씁니다.
+- **비용:** 멤버를 차례로 돌린다고 보고 지연 시간을 더합니다. GPU에서는 앙상블이 `yolo26s`보다 약 2배 느립니다.
+- **결과는 따로 저장:** `outputs/results/ensemble.csv`, `outputs/tables/tab_ensemble.csv`, `outputs/figures/fig_ensemble.png`. 기존 `results.csv`와 표에는 섞이지 않습니다.
+"""),
+    code(r"""from IPython.display import Image
+
+if any((ROOT / ECFG["paths"]["preds"]).glob("*/val.npz")):
+    _ = run("src.eval.ensemble", ["--force"])
+f = ROOT / ECFG["paths"]["tables"] / "tab_ensemble.csv"
+if not f.exists():
+    print("예측 결과가 없어 계산할 수 없습니다. 1번에서 평가를 먼저 실행하세요.")
+else:
+    display(pd.read_csv(f, index_col=0))
+    png = ROOT / ECFG["paths"]["figures"] / "fig_ensemble.png"
+    if png.exists():
+        display(Image(filename=str(png)))
 """),
 ]
 
