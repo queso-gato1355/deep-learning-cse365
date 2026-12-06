@@ -1,0 +1,9 @@
+testset,size,missed_by_all,merged,merged_pct,low_conf,low_conf_pct,mislocalized,mislocalized_pct,no_detection,no_detection_pct
+A,all,254,0,0.0,88,34.6,59,23.2,107,42.1
+A,small,59,0,0.0,16,27.1,10,16.9,33,55.9
+A,medium,146,0,0.0,59,40.4,29,19.9,58,39.7
+A,large,49,0,0.0,13,26.5,20,40.8,16,32.7
+C,all,797,0,0.0,117,14.7,165,20.7,515,64.6
+C,small,16,0,0.0,1,6.2,0,0.0,15,93.8
+C,medium,370,0,0.0,57,15.4,62,16.8,251,67.8
+C,large,411,0,0.0,59,14.4,103,25.1,249,60.6
