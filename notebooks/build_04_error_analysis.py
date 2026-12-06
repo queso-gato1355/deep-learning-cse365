@@ -30,6 +30,8 @@ cells = [
 | 5 | 미탐률 표와 그래프 | 불필요 | 짧음 |
 | 6 | 모든 모델이 놓친 포트홀 비율 | 불필요 | 짧음 |
 | 7 | F1, F2 기준 비교 | 불필요 | 짧음 |
+| 8 | 모든 모델이 놓친 포트홀 예시와 원인 (A, C) | 불필요 | 짧음 |
+| 9 | 집계 다시 실행: 학습 곡선, FP16, 크기별 AP 그림 | 불필요 | 짧음 |
 
 **사용 규칙**
 - 위에서부터 순서대로 실행합니다. GPU가 필요한 1, 2번은 `RUN_... = False`가 기본이라 그냥 실행하면 건너뜁니다.
@@ -178,6 +180,61 @@ else:
         index="config", columns="criterion", values=["conf_thr", "missed_pct", "false_alarms", "precision_pct"]))
     from src.eval.threshold import fig_threshold
     fig = fig_threshold(thr); plt.show()
+"""),
+    md(r"""## 8. 모든 모델이 놓친 포트홀 — 예시 이미지와 원인
+
+6번에서 **모든 모델이 놓친** 포트홀을 테스트셋 A와 C에서 무작위로 골라(크기별로 고르게, 고정 seed), **모든 모델이 찾은** 포트홀과 나란히 보여 줍니다 (`src/eval/miss_examples.py`).
+놓친 포트홀마다 12개 모델의 예측 중 가장 가까운 것을 보고 원인을 나눕니다. 위에서부터 먼저 해당하는 것 하나를 씁니다.
+
+| 원인 | 판정 | 의미 |
+|---|---|---|
+| `merged` | 기준 이상 박스가 IoU ≥ 0.5인데 옆 포트홀에 이미 매칭됨 | 붙어 있거나 하나로 묶인 포트홀 |
+| `low_conf` | IoU ≥ 0.5인 박스가 기준 미만이지만 기준의 절반 이상 | 보긴 했지만 확신이 낮음 (기준을 낮추면 회복 가능) |
+| `mislocalized` | 기준 이상 박스가 IoU 0.1~0.5 | 박스가 어긋남 (라벨 경계가 모호할 가능성) |
+| `no_detection` | 위에 해당 없음 | 어느 모델도 그 자리에서 아무것도 못 봄 |
+
+- 그림: 노란 점선 = 놓친 정답, 빨간 박스 = 어느 모델이든 가장 가까운 확신 있는 예측, 초록 = 찾은 정답
+- 화면 자르기 모델 2개는 위쪽 40%를 보지 못하므로, "모두 찾음" 예시는 화면 아래쪽 포트홀로 치우칩니다.
+- 포트홀별 목록은 `tab_missed_by_all_{A,C}_s42.csv`에 저장되며, 빈 `note` 열에 직접 원인 태그를 달 수 있습니다.
+
+저장된 예측(`outputs/eval/preds`)을 쓰므로 GPU가 필요 없습니다. 예측이 없으면 이미 저장된 표와 그림을 보여 줍니다.
+"""),
+    code(r"""from IPython.display import Image
+
+if any((ROOT / ECFG["paths"]["preds"]).glob("*/A.npz")):
+    _ = run("src.eval.miss_examples", ["--seed", "42", "--sets", "A", "C", "--force"])
+f = ROOT / ECFG["paths"]["tables"] / "tab_miss_causes_s42.csv"
+if not f.exists():
+    print("예측 결과가 없어 계산할 수 없습니다. 1번에서 평가를 먼저 실행하세요.")
+else:
+    display(pd.read_csv(f))
+    for s in ["A", "C"]:
+        png = ROOT / ECFG["paths"]["figures"] / f"fig_missed_by_all_{s}_s42.png"
+        if png.exists():
+            display(Image(filename=str(png)))
+"""),
+    md(r"""## 9. 그림 추가 — 학습 곡선, FP16 효과, 크기별 AP
+
+`src/eval/aggregate.py`를 다시 실행해 표와 그림을 모두 새로 쓰고, 그림이 없던 실험의 그림 3개를 만듭니다. **이 셀만 실행하면 됩니다** (1, 2번의 재학습·재평가는 일어나지 않습니다).
+
+| 그림 | 보여 주는 것 | 데이터 |
+|---|---|---|
+| `fig_learning_curves` | 모델별 검증 mAP50-95, 기준 모델의 학습·검증 손실(과적합 확인), 지식 증류 학생 vs 단독 학습 vs 교사 | `outputs/runs/*/results.csv` |
+| `fig_fp16` | FP32와 FP16의 mAP50-95 차이(×1000), GPU 지연 시간 비율(>1이면 FP16이 빠름) | `results.csv`, `speed.csv` |
+| `fig_ap_by_size` | 작은·중간·큰 포트홀의 AP50-95 (seed 평균 ± 표준편차) | `results.csv` |
+
+학습 곡선은 git에 없는 `outputs/runs`를 읽습니다. 학습한 환경에서 실행하세요. run 폴더가 없으면 이 그림만 건너뜁니다.
+"""),
+    code(r"""from IPython.display import Image
+
+_ = run("src.eval.aggregate")
+for name in ["fig_learning_curves", "fig_fp16", "fig_ap_by_size"]:
+    png = ROOT / ECFG["paths"]["figures"] / f"{name}.png"
+    if png.exists():
+        print(name)
+        display(Image(filename=str(png)))
+    else:
+        print(f"{name}: 없음 (위 로그 확인)")
 """),
 ]
 

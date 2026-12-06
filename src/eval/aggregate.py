@@ -1,5 +1,8 @@
 """Phase 3 aggregation: seed mean +- std tables, robustness drops, efficiency table and figures.
 
+Figures: Pareto (accuracy, mAP50, miss rate vs cost), robustness, FP16 vs FP32 (accuracy and GPU
+latency), AP by pothole size, and learning curves (from ``outputs/runs/*/results.csv``).
+
 Inputs: ``outputs/results/results.csv`` (``evaluate.py``) and ``outputs/results/speed.csv``
 (``speed.py``). Outputs: ``outputs/tables/tab_*.{csv,tex}``, ``outputs/figures/fig_*.{pdf,png}``.
 
@@ -368,6 +371,208 @@ def fig_robustness(rob: pd.DataFrame, out: Path | None = None) -> plt.Figure:
     return fig
 
 
+def save_fig(fig: plt.Figure, out: Path | None) -> None:
+    """Save a figure as PDF and PNG.
+
+    Args:
+        fig: Figure.
+        out: Save path stem, or ``None`` (not saved).
+    """
+    if out:
+        for ext in ("pdf", "png"):
+            fig.savefig(out.with_suffix(f".{ext}"), dpi=200, bbox_inches="tight")
+
+
+def load_curves(runs_dir: Path) -> pd.DataFrame:
+    """Read every run's per-epoch Ultralytics log (``results.csv``).
+
+    Args:
+        runs_dir: ``outputs/runs``.
+
+    Returns:
+        Long table with ``config``, ``seed``, ``epoch`` and the logged columns (empty if none).
+    """
+    frames = []
+    for f in sorted(runs_dir.glob("*/results.csv")):
+        config, seed = f.parent.name.rsplit("_s", 1)
+        if not seed.isdigit():
+            continue
+        d = pd.read_csv(f)
+        d.columns = d.columns.str.strip()
+        frames.append(d.assign(config=config, seed=int(seed)))
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
+def fig_learning_curves(
+    curves: pd.DataFrame, anchor: str, out: Path | None = None
+) -> plt.Figure | None:
+    """Training curves: val mAP50-95 of every model, anchor train/val loss, distillation.
+
+    Panels: (1) val mAP50-95 per epoch, lowest seed of each configuration; (2) train vs val box
+    loss of the anchor, every seed (a growing gap would mean overfitting); (3) the distilled
+    student against the anchor (same student, no teacher) and the teacher, every seed.
+    Runs end at different epochs because of early stopping (``patience`` in ``train.yaml``).
+
+    Args:
+        curves: Output of :func:`load_curves`.
+        anchor: Anchor configuration.
+        out: Save path stem, or ``None``.
+
+    Returns:
+        Figure, or ``None`` without curves.
+    """
+    if curves.empty:
+        log.warning("No outputs/runs/*/results.csv found - learning curves skipped")
+        return None
+    m = "metrics/mAP50-95(B)"
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.4))
+    ax = axes[0]
+    configs = sorted(curves["config"].unique(), key=lambda c: order_key(pd.Index([c]))[0])
+    for i, c in enumerate(configs):
+        d = curves[curves["config"] == c]
+        d = d[d["seed"] == d["seed"].min()]
+        ax.plot(
+            d["epoch"], d[m], color=plt.cm.tab20(i % 20), lw=1.4 if c == anchor else 0.9, label=c
+        )
+    ax.set_title("Validation mAP50-95 (lowest seed of each model)", fontsize=9)
+    ax.set_ylabel("val mAP50-95")
+    ax.legend(fontsize=6, ncol=2, loc="lower right")
+
+    ax = axes[1]
+    d = curves[curves["config"] == anchor]
+    for k, (seed, g) in enumerate(d.groupby("seed")):
+        ls = ["-", "--", ":"][k % 3]
+        ax.plot(g["epoch"], g["train/box_loss"], color="tab:blue", ls=ls, label=f"train s{seed}")
+        ax.plot(g["epoch"], g["val/box_loss"], color="tab:orange", ls=ls, label=f"val s{seed}")
+    ax.set_title(f"Box loss of the anchor ({anchor})", fontsize=9)
+    ax.set_ylabel("box loss")
+    ax.legend(fontsize=7)
+
+    ax = axes[2]
+    kd = [c for c in configs if "_kd-" in c]
+    teachers = []  # yolo26n_rdd_640_kd-yolo26s -> yolo26s_rdd_640
+    for c in kd:
+        student, teacher = c.split("_kd-")
+        teachers.append(f"{teacher}_{student.split('_', 1)[1]}")
+    trio = [anchor, *kd, *dict.fromkeys(teachers)]
+    colors = {c: col for c, col in zip(trio, ["tab:blue", "tab:red", "tab:green"], strict=False)}
+    for c in [c for c in trio if c in configs]:
+        for k, (seed, g) in enumerate(curves[curves["config"] == c].groupby("seed")):
+            ax.plot(
+                g["epoch"],
+                g[m],
+                color=colors.get(c, "0.5"),
+                ls=["-", "--", ":"][k % 3],
+                lw=1,
+                label=f"{c} s{seed}",
+            )
+    ax.set_title("Knowledge distillation: student vs same model alone vs teacher", fontsize=9)
+    ax.set_ylabel("val mAP50-95")
+    ax.legend(fontsize=6)
+    for ax in axes:
+        ax.set_xlabel("epoch")
+        ax.grid(alpha=0.3)
+    fig.tight_layout()
+    save_fig(fig, out)
+    return fig
+
+
+def fig_fp16(res: pd.DataFrame, eff: pd.DataFrame, out: Path | None = None) -> plt.Figure | None:
+    """Reduced precision: FP32 vs FP16 accuracy on A (seed mean) and GPU latency (batch 1).
+
+    Args:
+        res: Per-run results.
+        eff: Output of :func:`efficiency_table`.
+        out: Save path stem, or ``None``.
+
+    Returns:
+        Figure, or ``None`` without FP16 results.
+    """
+    s16 = seed_stats(res, "mAP50_95", "A", "fp16")
+    if s16.empty:
+        log.warning("No FP16 results - FP16 figure skipped")
+        return None
+    s32 = seed_stats(res, "mAP50_95", "A").loc[s16.index]
+    configs, x, w = list(s16.index), np.arange(len(s16)), 0.38
+    has_speed = {"GPU FP32 ms", "GPU FP16 ms"} <= set(eff)
+    fig, axes = plt.subplots(1, 1 + has_speed, figsize=(6.5 * (1 + has_speed), 4.2), squeeze=False)
+    ax = axes[0][0]
+    ax.bar(x - w / 2, s32["mean"], w, yerr=s32["std"], label="FP32", color="tab:blue", capsize=2)
+    ax.bar(x + w / 2, s16["mean"], w, yerr=s16["std"], label="FP16", color="tab:orange", capsize=2)
+    for i, c in enumerate(configs):
+        d = s16.loc[c, "mean"] - s32.loc[c, "mean"]
+        top = max(s32.loc[c, "mean"] + s32.loc[c, "std"], s16.loc[c, "mean"] + s16.loc[c, "std"])
+        ax.text(i, top + 0.004, f"{1000 * d:+.1f}", ha="center", fontsize=6)
+    ax.set_ylabel("mAP50-95 on A (seed mean ± std)")
+    ax.set_title("Accuracy: (FP16 - FP32) x 1000 above each pair", fontsize=9)
+    if has_speed:
+        ax = axes[0][1]
+        t = eff.loc[configs, ["GPU FP32 ms", "GPU FP16 ms"]]
+        ax.bar(x - w / 2, t["GPU FP32 ms"], w, label="FP32", color="tab:blue")
+        ax.bar(x + w / 2, t["GPU FP16 ms"], w, label="FP16", color="tab:orange")
+        for i, (_, r) in enumerate(t.iterrows()):
+            ratio = r["GPU FP32 ms"] / r["GPU FP16 ms"]
+            top = r[["GPU FP32 ms", "GPU FP16 ms"]].max()
+            ax.text(
+                i,
+                top + 0.2,
+                f"x{ratio:.2f}",
+                ha="center",
+                fontsize=6,
+                color="tab:green" if ratio > 1 else "tab:red",
+            )
+        ax.set_ylabel("GPU ms / image (batch 1)")
+        ax.set_title("Speed: FP32 / FP16 above each pair (>1 = FP16 faster)", fontsize=9)
+    for ax in axes[0]:
+        ax.set_xticks(x)
+        ax.set_xticklabels(configs, rotation=35, ha="right", fontsize=7)
+        ax.grid(axis="y", alpha=0.3)
+        ax.set_ylim(0, ax.get_ylim()[1] * 1.15)  # headroom for the legend
+        ax.legend(fontsize=7, loc="upper left", ncol=2)
+    fig.tight_layout()
+    save_fig(fig, out)
+    return fig
+
+
+def fig_ap_by_size(res: pd.DataFrame, out: Path | None = None) -> plt.Figure:
+    """AP50-95 on A per COCO size (small < 32², medium, large >= 96² px), seed mean ± std.
+
+    Args:
+        res: Per-run results.
+        out: Save path stem, or ``None``.
+
+    Returns:
+        Figure.
+    """
+    sizes = {"AP_small": "small", "AP_medium": "medium", "AP_large": "large"}
+    stats = {k: seed_stats(res, k, "A") for k in sizes}
+    configs = list(stats["AP_small"].index)
+    x, w = np.arange(len(configs)), 0.27
+    fig, ax = plt.subplots(figsize=(11, 4.2))
+    for k, (col, name) in enumerate(sizes.items()):
+        s = stats[col].loc[configs]
+        ax.bar(
+            x + (k - 1) * w,
+            s["mean"],
+            w,
+            yerr=s["std"],
+            capsize=2,
+            label=name,
+            color=["#9ecae1", "#4292c6", "#08519c"][k],
+        )
+    a = res[(res["testset"] == "A") & (res["precision"] == "fp32")]
+    counts = ", ".join(f"{v} {int(a[f'n_{v}'].iloc[0])}" for v in sizes.values()) if len(a) else ""
+    ax.set_xticks(x)
+    ax.set_xticklabels(configs, rotation=35, ha="right", fontsize=7)
+    ax.set_ylabel("AP50-95 on A (seed mean ± std)")
+    ax.set_title(f"AP by pothole size on A (potholes: {counts})", fontsize=9)
+    ax.grid(axis="y", alpha=0.3)
+    ax.legend(fontsize=7, title="COCO size", title_fontsize=7)
+    fig.tight_layout()
+    save_fig(fig, out)
+    return fig
+
+
 def main() -> None:
     """CLI entry point."""
     parser = base_parser(__doc__ or "")
@@ -398,6 +603,12 @@ def main() -> None:
     save(missed, f"tab_missed{sfx}", tables)
     eff_miss = eff.assign(**{"Miss rate (%) (A)": missed["A_missed_pct"]})
     fig_pareto(eff_miss, figs / f"fig_miss_rate{sfx}", "Miss rate (%)", lower_better=True)
+    fig_fp16(res, eff, figs / f"fig_fp16{sfx}")
+    fig_ap_by_size(res, figs / f"fig_ap_by_size{sfx}")
+    if not args.quick:  # quick runs live in a separate folder and are pipeline checks only
+        runs = project_path(load_config("data")["paths"]["runs"])
+        fig_learning_curves(load_curves(runs), ecfg["anchor"], figs / "fig_learning_curves")
+    plt.close("all")
     miss = missing(res)
     miss.to_csv(project_path(ecfg["paths"]["results"]).with_name(f"missing{sfx}.csv"), index=False)
     if miss.empty:
