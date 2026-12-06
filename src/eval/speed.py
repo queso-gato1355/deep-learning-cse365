@@ -42,6 +42,9 @@ log = logging.getLogger("speed")
 def configurations(runs_dir: Path) -> list[dict[str, Any]]:
     """One run per (model, data, imgsz, teacher) configuration: the lowest seed.
 
+    Runs of tagged experiments (training-only changes, e.g. E6 ``aug``) are left out: their
+    network and therefore their cost are those of the untagged configuration.
+
     Args:
         runs_dir: ``outputs/runs``.
 
@@ -51,7 +54,7 @@ def configurations(runs_dir: Path) -> list[dict[str, Any]]:
     best: dict[str, dict] = {}
     for f in sorted(runs_dir.glob("*/run_meta.json")):
         m = json.loads(f.read_text(encoding="utf-8"))
-        if not (f.parent / "weights" / "best.pt").exists():
+        if not (f.parent / "weights" / "best.pt").exists() or m.get("tag"):
             continue
         m["config"] = m["run_id"].rsplit("_s", 1)[0]
         if m["config"] not in best or m["seed"] < best[m["config"]]["seed"]:

@@ -9,6 +9,9 @@ Usage:
                                                          # training finished but the process died
 
 Weights land in ``outputs/runs/{run_id}/weights/best.pt`` plus a ``run_meta.json`` summary.
+An experiment with a ``tag`` (training-only change such as stronger augmentation, given in its
+``train_args``) appends ``_{tag}`` before the seed, e.g. ``yolo26n_rdd_640_aug_s42``; its results
+are kept apart from the main tables (``results_{tag}.csv``, ``src/eval/variants.py``).
 On Google Colab, ``colab_overrides`` from ``configs/train.yaml`` replace the matching settings.
 Pretrained weights are downloaded once into ``outputs/weights/`` (git-ignored).
 ``--offline`` skips the weight and AMP-check downloads and disables plots: use it only to test the
@@ -50,6 +53,7 @@ class Run:
     imgsz: int
     seed: int
     teacher_run: str | None = None
+    tag: str | None = None
     train_args: dict[str, Any] = field(default_factory=dict)
 
 
@@ -93,6 +97,8 @@ def plan_runs(exp_ids: list[str], models: list[str] | None, seeds: list[int] | N
                         if spec.get("teacher"):
                             teacher = f"{spec['teacher']}_{variant}_s{s}"
                             variant += f"_kd-{spec['teacher']}"
+                        if spec.get("tag"):  # training-only change (e.g. augmentation)
+                            variant += f"_{spec['tag']}"
                         run_id = f"{m}_{variant}_s{s}"
                         runs[run_id] = Run(
                             run_id=run_id,
@@ -105,6 +111,8 @@ def plan_runs(exp_ids: list[str], models: list[str] | None, seeds: list[int] | N
                             imgsz=sz,
                             seed=s,
                             teacher_run=teacher,
+                            tag=spec.get("tag"),
+                            train_args=dict(spec.get("train_args") or {}),
                         )
     return list(runs.values())
 

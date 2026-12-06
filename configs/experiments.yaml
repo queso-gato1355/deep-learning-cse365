@@ -1,5 +1,6 @@
 # Phase 2 experiment matrix (efficiency-first; replaces the original rain-strategy matrix S0-S3).
-# run_id = {model}_{variant}_s{seed}; variant encodes data/imgsz/teacher, e.g. "rdd640", "crop60_640".
+# run_id = {model}_{variant}_s{seed}; variant encodes data/imgsz/teacher/tag, e.g. "rdd_640",
+# "crop60_640", "rdd_640_aug". Tagged runs (training-only changes) are reported apart from the rest.
 # Each step changes ONE thing relative to the yolo26n_rdd640 anchor so its effect can be isolated (RQ2).
 
 models:
@@ -46,15 +47,30 @@ experiments:
     imgsz: [640]
     teacher: yolo26s     # uses outputs/runs/yolo26s_rdd640_s{seed}/weights/best.pt
     seeds: [42, 43, 44]
+  E6:
+    desc: "Stronger training augmentation for the anchor (inference cost unchanged)"
+    models: [yolo26n]
+    data: rdd
+    imgsz: [640]
+    seeds: [42, 43]
+    tag: aug             # run_id yolo26n_rdd_640_aug_s{seed}; results kept in results_aug.csv
+    train_args:          # Ultralytics defaults in brackets
+      scale: 0.9         # [0.5] stronger zoom in/out: potholes at more sizes
+      hsv_v: 0.6         # [0.4] brightness: shade, overexposure, dusk
+      mixup: 0.1         # [0.0] blend two mosaics (regularisation)
+      degrees: 5.0       # [0.0] small rotation (camera roll)
+      perspective: 0.0005  # [0.0] mild perspective (camera pitch / mounting height)
   E0:
     desc: "Optional accuracy reference (slow, ~8 GB VRAM needs a small batch)"
     models: [rtdetr-l]
     data: rdd
     imgsz: [640]
     seeds: [42]
+    # NOTE: train_args were ignored by train.py until 2026-12-06; the finished s42 run used the
+    # train.yaml defaults (optimizer auto). Retraining it would apply AdamW / lr0 1e-4.
     train_args:
       optimizer: AdamW
       lr0: 0.0001
 
-# Run order: E1 -> E2/E3/E4 (any order) -> E5 (needs E1 teachers). E0 only if time allows.
+# Run order: E1 -> E2/E3/E4/E6 (any order) -> E5 (needs E1 teachers). E0 only if time allows.
 # Post-training levers (FP16/INT8 export, end-to-end speed) are measured in Phase 3.

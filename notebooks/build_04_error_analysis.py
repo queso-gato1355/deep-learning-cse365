@@ -33,9 +33,10 @@ cells = [
 | 8 | 모든 모델이 놓친 포트홀 예시와 원인 (A, C) | 불필요 | 짧음 |
 | 9 | 집계 다시 실행: 학습 곡선, FP16, 크기별 AP 그림 | 불필요 | 짧음 |
 | 10 | 같은 비용의 앙상블 vs 단일 모델 | 불필요 | 수 분 |
+| 11 | E6 강한 augmentation 학습과 평가 (결과는 따로 저장) | 필요 | 약 40분 + 평가 |
 
 **사용 규칙**
-- 위에서부터 순서대로 실행합니다. GPU가 필요한 1, 2번은 `RUN_... = False`가 기본이라 그냥 실행하면 건너뜁니다.
+- 위에서부터 순서대로 실행합니다. GPU가 필요한 1, 2, 11번은 `RUN_... = False`가 기본이라 그냥 실행하면 건너뜁니다.
 - 실제 코드는 `src/`에 있고 노트북은 실행과 시각화만 합니다.
 - 끝나면 `outputs/results`, `outputs/tables`, `outputs/figures`를 커밋하고 푸시합니다.
 """),
@@ -272,6 +273,39 @@ if not f.exists():
 else:
     display(pd.read_csv(f, index_col=0))
     png = ROOT / ECFG["paths"]["figures"] / "fig_ensemble.png"
+    if png.exists():
+        display(Image(filename=str(png)))
+"""),
+    md(r"""## 11. E6 — 학습 augmentation을 강하게 하면 기준 모델이 좋아지나
+
+기준 모델(`yolo26n_rdd_640`)과 **네트워크·입력·비용은 똑같고 학습 augmentation만** 바꿉니다. 추론 비용이 0이므로 오르면 그대로 이득이고, 같은 비용의 지식 증류(E5, mAP50-95 0.238)·4배 큰 `yolo26s`(0.235)와 비교할 수 있습니다.
+
+| 설정 | 기본값 → E6 | 노리는 것 |
+|---|---|---|
+| `scale` | 0.5 → 0.9 | 포트홀이 더 다양한 크기로 보임 (작은 포트홀) |
+| `hsv_v` | 0.4 → 0.6 | 그늘, 과노출, 해질녘 밝기 |
+| `mixup` | 0 → 0.1 | 두 장을 겹쳐 과적합 억제 |
+| `degrees` | 0 → 5 | 카메라 기울어짐 |
+| `perspective` | 0 → 0.0005 | 카메라 높이·각도 차이 |
+
+- **결과는 따로 저장:** run id에 `_aug`가 붙고(`yolo26n_rdd_640_aug_s42`), 평가 결과는 `outputs/results/results_aug.csv`에 들어갑니다. 기존 `results.csv`, 모든 표·그림, 6~10번 분석은 **바뀌지 않습니다.** 속도는 기준 모델과 같으므로 측정하지 않습니다.
+- **비교:** `src/eval/variants.py`가 같은 seed끼리 짝지어 차이를 계산합니다 (`tab_aug.csv`, `fig_aug.png`). 판정은 보고서 규칙과 같습니다: 평균 차이 < 두 표준편차의 합이면 `n.s.`.
+- **그림 셋째 칸:** augmentation이 강하면 학습 손실은 올라가고 학습·검증 손실의 간격은 줄어들 것으로 예상합니다 (과적합 감소). 그렇지 않다면 그것도 해석 거리입니다.
+- **시간:** seed 2개 × 약 20분(RTX 3090) + 평가. 다른 GPU 작업이 없어도 됩니다 (속도 측정 없음).
+"""),
+    code(r"""RUN_E6 = False   # True로 바꾸고 실행
+from IPython.display import Image
+
+if RUN_E6:
+    _ = (run("src.train.train", ["--exp", "E6", "--yes"]) == 0
+         and run("src.eval.evaluate", ["--runs", "yolo26n_rdd_640_aug_s42", "yolo26n_rdd_640_aug_s43"]) == 0
+         and run("src.eval.variants"))
+f = ROOT / ECFG["paths"]["tables"] / "tab_aug.csv"
+if not f.exists():
+    print("E6 결과가 아직 없습니다. RUN_E6 = True로 실행하세요.")
+else:
+    display(pd.read_csv(f, index_col=0))
+    png = ROOT / ECFG["paths"]["figures"] / "fig_aug.png"
     if png.exists():
         display(Image(filename=str(png)))
 """),

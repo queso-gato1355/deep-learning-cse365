@@ -11,7 +11,9 @@ Road-crop runs (``data_key`` ``cropNN``) get the bottom NN% of each full frame, 
 and their boxes are shifted back to full-frame coordinates, so potholes outside the crop are misses.
 
 Predictions are cached in ``outputs/eval/preds/{run_id}/{set}.npz``; re-runs only score.
-One row per run x set is written to ``outputs/results/results.csv``.
+One row per run x set is written to ``outputs/results/results.csv``. Runs of a tagged experiment
+(``tag`` in ``configs/experiments.yaml``, e.g. E6 ``aug``) go to ``results_{tag}.csv`` instead, so
+every main table and analysis stays unchanged; ``src/eval/variants.py`` compares them.
 
 Usage:
     python -m src.eval.evaluate                  # all finished runs, all sets
@@ -368,7 +370,7 @@ def evaluate_run(
     thr = score(val, None)["conf_thr"]
     base = {
         k: meta.get(k)
-        for k in ("run_id", "exp", "model", "data_key", "imgsz", "seed", "teacher_run")
+        for k in ("run_id", "exp", "model", "data_key", "imgsz", "seed", "teacher_run", "tag")
     }
     base |= {"config": meta["run_id"].rsplit("_s", 1)[0], "params_M": meta.get("params_M")}
     base |= {"gflops_train_input": meta.get("gflops"), "conf_thr": thr}
@@ -411,15 +413,40 @@ def main() -> None:
         for m in metas:
             log.info("  %s", m["run_id"])
         return
-    out = project_path(ecfg["paths"]["results"])
-    if args.quick:
-        out = out.with_name(out.stem + "_quick.csv")
-    old = pd.read_csv(out) if out.exists() else pd.DataFrame()
-    rows = []
+    rows: dict[Path, list[dict[str, Any]]] = {}
     for m in tqdm(metas, desc="runs"):
-        rows += evaluate_run(m, ecfg, sets, args.quick, args.force)
-    new = pd.DataFrame(rows)
-    if not old.empty:  # keep rows of runs/sets not evaluated this time
+        out = results_file(ecfg, m.get("tag"), args.quick)
+        rows.setdefault(out, []).extend(evaluate_run(m, ecfg, sets, args.quick, args.force))
+    for out, r in rows.items():
+        merge_rows(out, pd.DataFrame(r))
+
+
+def results_file(ecfg: dict, tag: str | None, quick: bool = False) -> Path:
+    """Results CSV of a run: ``results.csv``, or ``results_{tag}.csv`` for a tagged experiment.
+
+    Args:
+        ecfg: Eval config.
+        tag: The run's experiment tag (``run_meta.json``), or None.
+        quick: Pipeline-check mode (``*_quick.csv``).
+
+    Returns:
+        Path of the CSV.
+    """
+    out = project_path(ecfg["paths"]["results"])
+    return out.with_name(
+        out.stem + (f"_{tag}" if tag else "") + ("_quick" if quick else "") + ".csv"
+    )
+
+
+def merge_rows(out: Path, new: pd.DataFrame) -> None:
+    """Write ``new`` into ``out``, keeping old rows of runs/sets not evaluated this time.
+
+    Args:
+        out: Results CSV.
+        new: Fresh result rows.
+    """
+    old = pd.read_csv(out) if out.exists() else pd.DataFrame()
+    if not old.empty:
         key = ["run_id", "testset", "precision"]
         old = old.merge(new[key], on=key, how="left", indicator=True)
         old = old[old["_merge"] == "left_only"].drop(columns="_merge")

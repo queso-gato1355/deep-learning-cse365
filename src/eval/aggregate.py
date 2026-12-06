@@ -6,6 +6,9 @@ latency), AP by pothole size, and learning curves (from ``outputs/runs/*/results
 Inputs: ``outputs/results/results.csv`` (``evaluate.py``) and ``outputs/results/speed.csv``
 (``speed.py``). Outputs: ``outputs/tables/tab_*.{csv,tex}``, ``outputs/figures/fig_*.{pdf,png}``.
 
+Runs of tagged experiments (e.g. E6 ``aug``) are not part of any table or figure here; their results
+live in ``results_{tag}.csv`` and are compared with their untagged configuration by ``variants.py``.
+
 Statistical rule (stated in the report): a configuration whose mean differs from the anchor
 (``configs/eval.yaml: anchor``) by less than the sum of the two seed standard deviations is marked
 "n.s." (not significant). With fewer than two seeds on either side no mark can be given ("n<2").
@@ -16,6 +19,7 @@ Usage:
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -241,6 +245,7 @@ def missing(res: pd.DataFrame) -> pd.DataFrame:
     rows = [
         {"run_id": r.run_id, "exp": r.exp, "testset": s}
         for r in plan_runs(exps, None, None)
+        if not r.tag  # tagged runs live in results_{tag}.csv (src/eval/variants.py)
         for s in SETS
         if (r.run_id, s) not in have
     ]
@@ -383,11 +388,25 @@ def save_fig(fig: plt.Figure, out: Path | None) -> None:
             fig.savefig(out.with_suffix(f".{ext}"), dpi=200, bbox_inches="tight")
 
 
-def load_curves(runs_dir: Path) -> pd.DataFrame:
-    """Read every run's per-epoch Ultralytics log (``results.csv``).
+def run_tag(run_dir: Path) -> str | None:
+    """Experiment tag of a run folder (``run_meta.json``; None if untagged or unfinished).
+
+    Args:
+        run_dir: ``outputs/runs/{run_id}``.
+
+    Returns:
+        The tag, e.g. ``"aug"``, or None.
+    """
+    f = run_dir / "run_meta.json"
+    return json.loads(f.read_text(encoding="utf-8")).get("tag") if f.exists() else None
+
+
+def load_curves(runs_dir: Path, tag: str | None = None) -> pd.DataFrame:
+    """Read the per-epoch Ultralytics logs (``results.csv``) of untagged or tagged runs.
 
     Args:
         runs_dir: ``outputs/runs``.
+        tag: None for the main runs, or an experiment tag (e.g. ``"aug"``) for only those runs.
 
     Returns:
         Long table with ``config``, ``seed``, ``epoch`` and the logged columns (empty if none).
@@ -395,7 +414,7 @@ def load_curves(runs_dir: Path) -> pd.DataFrame:
     frames = []
     for f in sorted(runs_dir.glob("*/results.csv")):
         config, seed = f.parent.name.rsplit("_s", 1)
-        if not seed.isdigit():
+        if not seed.isdigit() or run_tag(f.parent) != tag:
             continue
         d = pd.read_csv(f)
         d.columns = d.columns.str.strip()
