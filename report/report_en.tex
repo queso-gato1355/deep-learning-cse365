@@ -1,0 +1,581 @@
+% Lightweight Pothole Detection -- technical report (English).
+% Build: latexmk -pdf report_en.tex   (or: make report-en)
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\graphicspath{{../outputs/figures/}}
+\captionsetup{font=small,labelfont=bf}
+\newcommand{\rqa}{\textbf{RQ1}}
+\newcommand{\rqb}{\textbf{RQ2}}
+\newcommand{\rqc}{\textbf{RQ3}}
+
+\title{\textbf{Lightweight Pothole Detection for Vehicle-Based Road Monitoring}\\[4pt]
+\large An accuracy--efficiency study with non-learned and from-scratch lower bounds}
+\author{Jung Young-chan (20221355) \and Jo Sumin (20221371)\\[2pt]
+\normalsize School of Computer Science and Engineering, UNIST\\
+\normalsize CSE36501 Deep Learning, Fall 2026}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Potholes today are found by road-agency inspections and by citizen reports, and both channels are
+slow: a small pothole on a quiet suburban street may go unreported for months. Vehicles, on the
+other hand, already look at the road every second they drive. If a car could recognise a pothole
+and send its location automatically, coverage would stop depending on who happens to complain---but
+the detector would have to share the vehicle's compute with the driving stack, so it must be small,
+fast, and cheap to run. This report studies that trade-off directly. On the RDD2022 road-damage
+dataset we train a family of one-stage detectors (YOLOv8 and YOLO26, in the \texttt{n} and
+\texttt{s} sizes) and apply four efficiency levers---a smaller model, lower input resolution, a
+road-region crop, and FP16 inference---together with a small-object branch and knowledge
+distillation, and we keep a much heavier transformer, RT-DETR-L, as an accuracy reference. Every
+model is reported as accuracy (mAP50, mAP50-95, recall, per-size AP) against cost (parameters,
+GFLOPs, and measured CPU/GPU latency) rather than accuracy alone, and we probe robustness with
+synthetic rain and a second, out-of-domain dataset, MWPD. To give those numbers a scale we add three
+reference points below the trained models that are rarely reported together: the \emph{untrained
+network itself}---the same \texttt{yolo26n} before any training on our data, a control that fixes the
+``did it learn?'' floor---a \emph{non-learned data-prior detector}, and a \emph{from-scratch} model
+with no COCO pre-training. The headline result is that the
+smallest network we train, \texttt{yolo26n} (2.5\,M parameters, 5.9\,GFLOPs), is statistically tied
+with a four-times-larger model and an eighteen-times-heavier transformer on in-domain mAP50-95;
+capacity is simply not the limiting factor, the $3{,}160$-image training set is. The untrained model
+and the non-learned prior both score essentially zero (mAP50 $0.0001$ and $\approx0$), so the
+fine-tuned anchor's $0.551$ is almost entirely produced by training and is not an artefact of where
+potholes tend to sit; removing COCO pre-training then costs $+0.082$ mAP50 and $+0.042$
+mAP50-95---the single largest accuracy effect anywhere in the study, larger than every efficiency
+lever combined. Among the levers, only knowledge distillation improves accuracy at no inference
+cost. Robustness is the weak point: under synthetic rain and under the viewpoint shift to MWPD,
+every model collapses, and the cause is the camera, not the weather.
+\end{abstract}
+
+\section{Introduction}
+Road authorities locate potholes in one of two ways: a crew drives a fixed route on a schedule, or a
+resident reports a hazard they have already hit. Neither scales well. Small defects are easy to miss
+on a quick inspection, and the roads that get the fewest reports---rural and suburban streets with
+little traffic---are exactly the ones where a pothole can sit unrepaired the longest. The
+opportunity is that ordinary vehicles already sweep these roads continuously. A detector riding
+along with the car could flag a pothole the moment it is seen and attach a GPS location, turning a
+sparse, complaint-driven process into a dense, automatic one.
+
+The catch is compute. A car's processors are busy with perception and control for driving itself,
+and a pothole detector is a secondary task that must not steal the budget the driving stack needs.
+It therefore has to be light---few parameters, few floating-point operations, low latency on modest
+hardware---while still catching enough potholes to be worth running. We treat ``light'' and
+``accurate'' not as separate goals but as two ends of one trade-off, and we organise the study
+around three questions.
+
+\begin{itemize}
+\item \rqa. How small and fast can a pothole detector be while keeping useful accuracy?
+\item \rqb. Which efficiency lever costs the least accuracy: a smaller model, a lower input
+resolution, a lightweight structural change, or reduced numerical precision?
+\item \rqc. Does an efficient model stay reliable in the conditions a car will actually meet---other
+countries and cameras, and rain?
+\end{itemize}
+
+Two design choices shape the rest of the paper. First, we never report accuracy on its own; each
+model is a point in an accuracy-versus-cost plane, because a tenth of a point of mAP is worth very
+different amounts at 6 and at 109 GFLOPs. Second, we anchor the numbers with two lower bounds. It is
+easy to look at an mAP50 of $0.55$ and not know whether that is good; placing it between a floor
+that learns nothing and a floor that learns without pre-training makes the figure interpretable, and
+it turns out to change the story.
+
+\section{Related Work}
+\textbf{One-stage detectors.} The YOLO family predicts all boxes in a single forward pass through a
+convolutional backbone, a feature-pyramid neck, and a set of per-scale heads, trading a little
+accuracy for a large speed advantage over two-stage detectors. YOLOv8~\cite{yolov8} is a widely used
+and well-tuned baseline. YOLO26~\cite{yolo26} keeps the same backbone--neck--head skeleton but
+replaces the detection head with an NMS-free, one-to-one formulation, so each object is matched to a
+single prediction and the non-maximum-suppression step disappears. Because the two families change
+the head, the loss, and the training recipe at once, a direct comparison measures the package rather
+than any single component---a caveat we return to.
+
+\textbf{Transformer detectors.} RT-DETR~\cite{rtdetr} takes a different route: a convolutional
+backbone feeds a transformer encoder and decoder that reason about a set of object queries, and set
+prediction removes the need for hand-tuned post-processing. The accuracy is strong but the compute
+is large, which is why we use RT-DETR only as a ceiling to measure how much, if anything, a light
+model gives up.
+
+\textbf{Knowledge distillation.} Distillation~\cite{kd} trains a small student to imitate a larger
+teacher. The original form matches softened class probabilities; feature-level variants, including
+the one in our framework, instead match intermediate activations, which suits a detector whose
+``output'' is a dense set of boxes rather than a single label.
+
+\textbf{Transfer learning.} Starting from weights pre-trained on a large, diverse dataset such as
+COCO~\cite{coco} is standard when the target set is small, and it is usually treated as free. Our
+from-scratch baseline is designed to put a number on exactly how much it contributes here.
+
+\textbf{Data.} We train on RDD2022~\cite{rdd2022}, a multi-national road-damage dataset recorded from
+vehicle-mounted cameras, which matches our deployment setting. For an out-of-domain stress test we
+use MWPD~\cite{mwpd}, a pothole dataset of close-range web photographs taken from a very different
+viewpoint.
+
+\section{Data and Test Sets}
+Training and validation use the RDD2022 pothole subset in full frames, split by image so that no
+picture leaks between sets: $3{,}160$ images for training, a held-out validation set used only to
+fix confidence thresholds, and a test set of $708$ images containing $1{,}046$ pothole boxes. To
+probe robustness we add five more test sets, summarised in Table~\ref{tab:sets}. Sets B1--B3 are the
+RDD2022 test images with progressively heavier synthetic rain; sets C and D come from MWPD, whose
+weather labels we assigned by hand and reviewed. The two datasets differ in a way that matters: in
+RDD2022 a pothole box covers on average $1.5\%$ of the frame, because the camera is on a moving
+vehicle and the pothole is usually some distance ahead, whereas in MWPD the average is $8.3\%$,
+because the photographs are taken close up. That gap---distant, in-context road scenes versus
+close, centred photos---is a deliberate domain shift, and it turns out to dominate the robustness
+results.
+
+\begin{table}[t]
+\centering
+\caption{Test sets. A is the main in-domain set; B--D probe robustness to rain and to a change of
+camera and dataset.}
+\label{tab:sets}
+\small
+\begin{tabular}{llr}
+\toprule
+ID & Description & Images \\
+\midrule
+A  & RDD2022 test, clear weather (in-domain) & 708 \\
+B1 & A + synthetic drizzle & 708 \\
+B2 & A + synthetic heavy rain & 708 \\
+B3 & A + synthetic torrential rain & 708 \\
+C  & MWPD, normal weather (domain shift) & 681 \\
+D  & MWPD, real rain & 676 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Models and Methods}
+Every experiment is defined relative to a single \emph{anchor}: \texttt{yolo26n} trained on
+full-frame RDD2022 at $640\times640$ input. Each variant changes exactly one thing, so its effect
+can be read off cleanly rather than confounded with others.
+
+\subsection{The base detector: YOLOv8 and YOLO26}
+Both families share the macro-structure in Figure~\ref{fig:yolo}. A convolutional backbone compresses
+the image into features at strides $8$, $16$ and $32$ (the P3, P4 and P5 levels); a PAN neck passes
+information down the pyramid and back up so that each level sees both fine detail and broad context;
+and a detection head at each level predicts boxes for objects of a matching size. The depth and
+width multipliers decide how heavy the network is---our \texttt{n} is $2.5$\,M parameters, the
+\texttt{s} almost four times that---so the same diagram describes every YOLO model we train. The one
+structural difference worth stressing is the head: YOLOv8 keeps a conventional head and relies on
+non-maximum suppression to remove duplicate boxes, while YOLO26 is trained so each object yields a
+single box, dropping that step entirely.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{arch/fig_arch_yolo.pdf}
+\caption{The YOLOv8 / YOLO26 one-stage detector. A CSP-style backbone produces features at strides
+8/16/32; a PAN neck fuses them top-down and bottom-up; one head predicts boxes per scale. Size is
+set by depth/width multipliers (\texttt{n}: 2.5\,M params, 5.9\,GFLOPs; \texttt{s}: 9.9\,M,
+22.4\,GFLOPs). YOLOv8 uses a conventional head with NMS; YOLO26 uses an NMS-free, one-to-one head.}
+\label{fig:yolo}
+\end{figure}
+
+\subsection{Four efficiency levers}
+On the same anchor we vary four knobs, one at a time. \emph{Model size} takes
+\texttt{n}$\rightarrow$\texttt{s}, with the YOLOv8 pair included so the family change can be
+separated from the size change. \emph{Input resolution} runs $640\rightarrow480\rightarrow320$ in
+both training and testing, and we also add a $640\rightarrow960$ step to ask the opposite question:
+if the model misses potholes, is it simply starved of pixels? \emph{The road-region crop} keeps only
+the bottom $60\%$ of each frame, discarding sky and distant background; crucially, we score it
+against the full-frame ground truth, so any pothole that fell in the removed strip counts as a miss
+rather than quietly disappearing. \emph{Precision} switches inference from FP32 to FP16 with no
+retraining. These four span the obvious ways to make a detector cheaper---shrink the weights, shrink
+the input, look at less of the image, or use fewer bits---so comparing them answers \rqb\ directly.
+
+\subsection{A small-object branch (P2)}
+Potholes seen from a moving car are often small, so a natural hypothesis is that the detector needs a
+finer grid. Figure~\ref{fig:p2} shows the change we test: an extra stride-4 tap and head (the P2
+level) grafted onto \texttt{yolo26n}. Because the finest level is new, it has no COCO-pretrained
+weights and starts from random initialisation, and the extra computation raises cost by $44\%$, from
+$5.9$ to $8.5$ GFLOPs. Whether that buys any small-object accuracy is an empirical question we answer
+in Section~\ref{sec:levers}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{arch/fig_arch_p2.pdf}
+\caption{\texttt{yolo26n-P2}. A stride-4 tap and head (red) are added to the base network to target
+small potholes. The added path starts from random weights and raises inference cost by 44\%
+($5.9\rightarrow8.5$ GFLOPs).}
+\label{fig:p2}
+\end{figure}
+
+\subsection{Knowledge distillation}
+Distillation is the only lever here that promises more accuracy without touching inference cost, so
+it deserves a closer look. In our setup (Figure~\ref{fig:distill}) a \texttt{yolo26s} teacher is
+trained first and then frozen; while the \texttt{yolo26n} student trains, both expose their neck
+features at P3, P4 and P5. Since the student has fewer channels, two $1\times1$ projector
+convolutions lift its feature maps to the teacher's channel count, and the extra training signal is
+a mean-squared error between the two feature sets---weighted, position by position, by how strongly
+the teacher believes an object is present there. In other words the student is pushed to match the
+teacher mainly on the road surface the teacher finds interesting, and is left alone on empty asphalt.
+The total loss is the ordinary detection loss plus $6.0$ times this distillation term. The projectors
+exist only during training and are thrown away afterwards, so at inference the student is an ordinary
+\texttt{yolo26n} with its original $5.9$ GFLOPs.\footnote{We read the distillation procedure from the
+Ultralytics source (\texttt{ultralytics/nn/distill\_model.py}, v8.4.198) rather than from a paper.}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{arch/fig_arch_distill.pdf}
+\caption{Feature-level knowledge distillation. A frozen \texttt{yolo26s} teacher and the
+\texttt{yolo26n} student expose their P3/P4/P5 neck features; $1\times1$ projectors match channel
+counts, and a teacher-objectness-weighted feature MSE is added to the detection loss (total $=$
+detection $+\,6\times$ distill). Projectors are dropped at inference, so the student keeps its
+$5.9$\,GFLOPs.}
+\label{fig:distill}
+\end{figure}
+
+\subsection{An accuracy reference: RT-DETR-L}
+To know how much a light model gives up, we need an upper reference. RT-DETR-L
+(Figure~\ref{fig:rtdetr}) is a transformer detector with $32.8$\,M parameters, $109$\,GFLOPs and
+$117$\,ms of CPU latency---roughly eighteen times the anchor's compute. It is included only as a
+ceiling, and, as Section~\ref{sec:setup} notes, a learning-rate issue means its accuracy here should
+be read as a conservative lower reference rather than the best the model can do.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{arch/fig_arch_rtdetr.pdf}
+\caption{RT-DETR-L. A CNN (ResNet) backbone feeds a transformer encoder and decoder with learned
+object queries, trained end-to-end with set prediction and no NMS. At $32.8$\,M params,
+$109$\,GFLOPs and $117$\,ms CPU it is about $18\times$ the anchor's compute, and is used only as an
+accuracy reference.}
+\label{fig:rtdetr}
+\end{figure}
+
+\subsection{Two lower-bound baselines}
+\label{sec:baselines}
+We anchor the trained models with three reference points that sit below them, each answering a
+different ``compared to what?'' The first is the most literal, and a reviewer put the need for it
+plainly: before we can claim a model has learned anything, we have to know what the \emph{same
+network scores before it is trained on our data at all}. So we take the off-the-shelf,
+COCO-pretrained \texttt{yolo26n}---the exact checkpoint our fine-tuning starts from, with $696$ of
+its $708$ tensors carried into every trained model---and evaluate it on the pothole test set with no
+training whatsoever. COCO has no ``pothole'' class, so every box this model emits is really a car, a
+person, a traffic light; scored class-agnostically against pothole ground truth it reaches mAP50
+$0.0001$ and recall $0.9\%$, which is to say nothing at all. That near-zero is not an awkward number
+to explain away---it \emph{is} the measurement. It pins down the ``no learning'' level, and against
+it the fine-tuned anchor's mAP50 of $0.551$ is, cleanly, the amount that training on our $3{,}160$
+images actually added. The two remaining references are constructed, and are shown in
+Figure~\ref{fig:baseline}.
+
+The second is a \emph{non-learned data-prior detector}. We take the training-set pothole boxes,
+described by their normalised centre and size $(c_x,c_y,w,h)$, cluster them into $K=20$ prototypes
+with k-means, and then emit those same $20$ boxes on every single test image, with a confidence
+equal to each cluster's share of the data. It reads no pixels and has no parameters or GFLOPs, yet it
+is scored with exactly the same matcher, AP code and validation-fixed threshold as the trained
+models. This is a second view of the floor---whatever accuracy the location-and-size prior alone can
+buy, which turns out to be just as little as the untrained network: mAP50 $\approx 0$, recall
+$3.9\%$.
+
+The third is a \emph{from-scratch} model: the \emph{same} \texttt{yolo26n} architecture and the same
+training recipe, but initialised randomly instead of from COCO. The only thing that changes is where
+the weights start, so the accuracy gap between it and the pre-trained anchor is a clean measurement
+of what transfer learning contributes.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{arch/fig_arch_baseline.pdf}
+\caption{The two \emph{constructed} baselines (a third, the untrained network, needs no diagram---it
+is just the COCO model run without training). (A) a non-learned prior detector clusters the training
+boxes and places the same $20$ boxes on every test image (zero parameters, zero GFLOPs). (B) the same
+\texttt{yolo26n} trained from random initialisation instead of COCO weights; the gap to the
+pre-trained anchor measures transfer learning.}
+\label{fig:baseline}
+\end{figure}
+
+\section{Experimental Setup}
+\label{sec:setup}
+All detectors are trained with the Ultralytics framework for up to $100$ epochs with early stopping
+(patience $20$), a cosine learning-rate schedule and the framework's default augmentation, on a
+single RTX 3090. Every trained model starts from COCO weights except, by design, the from-scratch
+baseline. For evaluation we fix each model's confidence threshold at the value that maximises F1 on
+the \emph{validation} set and never tune it on a test set; mAP, being threshold-free, is unaffected
+by this choice. We train two seeds, $42$ and $43$, and report their mean and standard deviation,
+except for RT-DETR-L and the $960$ run, which use seed $42$ only. To avoid over-reading tiny
+differences we adopt a simple rule: a gap from the anchor is called ``not significant'' (n.s.) when
+it is smaller than the sum of the two settings' seed standard deviations. Latency is measured at
+batch $1$ on the RTX 3090 (FP32 and FP16) and on CPU, so that the compute numbers can be read
+against real time rather than GFLOPs alone. One caveat applies to RT-DETR-L: it trained with the
+framework's default optimiser and learning rate rather than the intended lower rate, so its accuracy
+is reported as a conservative reference.
+
+\section{Results}
+Unless stated otherwise, numbers are the seed mean on test set A at FP32.
+
+\subsection{Accuracy against efficiency (RQ1)}
+Table~\ref{tab:acc} and Figure~\ref{fig:pareto} lay out accuracy against cost. The headline is
+quickly stated and slightly surprising: the smallest model wins on efficiency without losing on
+accuracy. \texttt{yolo26n} reaches mAP50-95 $0.232$, which is statistically tied with the
+four-times-larger \texttt{yolo26s} ($0.235$, n.s.) and with the eighteen-times-heavier RT-DETR-L
+($0.234$). Scaling \texttt{n} to \texttt{s} within a family multiplies GFLOPs by $3.8$ and CPU time
+by two, and buys nothing that clears the significance bar. The learning curves explain why: training
+loss keeps falling while validation loss flattens after about forty epochs, the classic signature of
+a model that has run out of data to fit rather than capacity to fit it with. A second, more technical
+observation: on the GPU at batch $1$ every small model sits at $5$--$7$\,ms, because latency is
+dominated by kernel-launch overhead, not arithmetic---the size differences only appear on CPU, which
+is why we report both. For \rqa, then, the answer is blunt. On this data the smallest model is
+enough, and the ceiling is set by the dataset, not the network.
+
+\begin{table}[t]
+\centering
+\caption{Accuracy against cost on test A (seed mean). Latency is at batch 1. ``n.s.'' means not
+significantly different from the \texttt{yolo26n} anchor. The first row is the from-scratch
+baseline---the same network without COCO pre-training (Section~\ref{sec:lower}).}
+\label{tab:acc}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+Model & mAP50 & mAP50-95 & Recall & Params\,(M) & GFLOPs & CPU\,(ms) \\
+\midrule
+\textit{yolo26n from-scratch (baseline)} & 0.469 & 0.189 & 0.414 & 2.5 & 5.9 & 11.6 \\
+\midrule
+yolov8n            & 0.527 & 0.217 & 0.499 & 3.0  & 8.6   & 10.6 \\
+yolov8s            & 0.530 & 0.225 & 0.469 & 11.1 & 28.4  & 22.8 \\
+\textbf{yolo26n} (anchor) & 0.551 & 0.232 & 0.497 & 2.5 & 5.9 & 11.6 \\
+yolo26s            & 0.567 & 0.235 & 0.522 & 9.9  & 22.4  & 22.9 \\
+yolo26n + distill  & 0.558 & \textbf{0.238} & 0.498 & 2.5 & 5.9 & 12.1 \\
+yolo26n-P2         & 0.547 & 0.228 & 0.504 & 2.9  & 8.5   & 17.2 \\
+yolo26n @960       & 0.567 & 0.236 & 0.544 & 2.5  & 13.6  & 31.7 \\
+yolo26n @480       & 0.534 & 0.220 & 0.517 & 2.5  & 3.3   & 8.5  \\
+yolo26n @320       & 0.474 & 0.190 & 0.471 & 2.5  & 1.4   & 6.1  \\
+yolo26n crop60     & 0.477 & 0.189 & 0.457 & 2.5  & 3.5   & 8.5  \\
+rtdetr-l (ref.)    & 0.572 & 0.234 & 0.532 & 32.8 & 109.2 & 117.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_pareto.pdf}
+\caption{Accuracy (mAP50-95) versus cost (GFLOPs, GPU ms, CPU ms). Up-and-left is better. Growing the
+model marches points far to the right with almost no vertical gain; the useful movement is all on the
+left edge.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Which lever costs the least (RQ2)}
+\label{sec:levers}
+The levers separate cleanly into cheap and expensive. Dropping resolution to $480$ cuts GFLOPs to
+$56\%$ of the anchor's and loses nothing significant, which makes it the most efficient single move
+available; $320$, by contrast, loses $18\%$ of mAP50-95, and the loss is concentrated in small
+potholes, which shrink below the finest grid and blur into the road. The road-region crop looks
+attractive on paper but is worse than the equal-cost $480$ model, for a simple reason---every pothole
+above the crop line is unrecoverable, so the saved computation comes straight out of recall. The P2
+branch, built precisely to help small objects, does not: it adds $44\%$ cost and leaves small-object
+AP within seed noise ($0.223\rightarrow0.229$), and raising resolution to $960$ tells the same
+story from the other side, helping small potholes a little while hurting large ones and costing
+$2.7\times$ the CPU time. FP16 is the quiet success among the ``do no harm'' levers: it moves
+mAP50-95 by less than $0.0015$ and halves the weight size, though on this desktop GPU at batch $1$ it
+does not actually run faster. The one lever that genuinely adds accuracy is knowledge distillation.
+It lifts mAP50-95 from $0.232$ to $0.238$ at unchanged inference cost; both seeds improve by exactly
+$+0.007$, which is hard to dismiss as luck, and the distilled student ends up matching its
+four-times-larger teacher. The improvement is specifically in box precision---the stricter-IoU part
+of mAP---rather than in finding more potholes, because the teacher can only pass on what it itself
+localises well, and the student's miss rate barely moves.
+
+\subsection{Lower bounds and the value of transfer learning}
+\label{sec:lower}
+Placing the trained models above these reference points (Table~\ref{tab:lower}, Figure~\ref{fig:lower})
+changes how the headline number reads. Start with the question a model has to pass before anything
+else: did it learn? The untrained network answers it. Run on test A with no training, the
+COCO-pretrained \texttt{yolo26n} scores mAP50 $0.0001$ and finds under one pothole in a hundred
+($0.9\%$ recall), even though it fires tens of thousands of confident boxes---they are cars and signs,
+not potholes. Fine-tuning the identical architecture on our data takes that to $0.551$, so very close
+to the whole of the anchor's accuracy, $+0.551$ mAP50, is manufactured by training rather than
+inherited from the backbone; the model has unambiguously learned the task. The non-learned prior
+reaches the same conclusion from a different direction: mAP50 $\approx 0$ with a recall of $3.9\%$,
+because fixing boxes at the most common location and size almost never reaches the $0.5$ IoU a match
+requires. Two independent floors at essentially zero are reassuring in the same way---they mean the
+trained models' $\sim0.55$ mAP50 is earned by reading the road, not handed to them by where potholes
+happen to sit in the frame. The from-scratch model is the more interesting reference.
+Trained from random weights, the \emph{same} network still reaches mAP50 $0.469$, which is $85\%$ of
+the pre-trained anchor; pre-training, in other words, is a strong warm start but does not do the
+heavy lifting, and most of the task is learnable from the $3{,}160$ labelled images themselves. The
+gap it does open is large and consistent: $+0.082$ mAP50 and $+0.042$ mAP50-95, with the two seeds
+agreeing to the third decimal (both $0.189$ mAP50-95). That makes transfer learning the biggest
+single accuracy factor in the entire study---about seven times the distillation gain and far beyond
+anything model size produced. Where does it help? Mostly in recall ($0.414\rightarrow0.497$) and in
+large-object AP ($0.170\rightarrow0.240$), which fits the intuition that a COCO backbone already
+knows how to represent large, well-defined objects and simply transfers that skill.
+
+\begin{table}[t]
+\centering
+\caption{Floor to ceiling on test A (seed mean). Transfer-learning gain is pre-trained minus
+from-scratch.}
+\label{tab:lower}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccccc}
+\toprule
+Setting & mAP50 & mAP50-95 & Recall & Params\,(M) & GFLOPs \\
+\midrule
+untrained yolo26n (COCO, no fine-tune) & 0.000 & 0.000 & 0.009 & 2.5 & 5.9 \\
+prior (non-learned)        & 0.000 & 0.000 & 0.039 & 0.0  & 0.0 \\
+\textbf{from-scratch} (E7) & 0.469 & 0.189 & 0.414 & 2.5  & 5.9 \\
+yolo26n (pre-trained)      & 0.551 & 0.232 & 0.497 & 2.5  & 5.9 \\
+yolo26s                    & 0.567 & 0.235 & 0.522 & 9.9  & 22.4 \\
+rtdetr-l                   & 0.572 & 0.234 & 0.532 & 32.8 & 109.2 \\
+\midrule
+\multicolumn{6}{l}{\textit{Transfer-learning gain: $+0.082$ mAP50, $+0.042$ mAP50-95.}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\linewidth]{fig_lowerbound.pdf}
+\caption{Floor to ceiling: test-A mAP50 against cost. At the anchor's $5.9$ GFLOPs the three points
+form a vertical ladder---the untrained network at $0.000$, the from-scratch model at $0.469$, the
+pre-trained anchor at $0.551$---so training supplies almost all of the accuracy and COCO pre-training
+supplies what is left. The non-learned prior also sits at the origin, and $4\times$ or $18\times$ more
+capacity barely moves the point upward.}
+\label{fig:lower}
+\end{figure}
+
+\subsection{Robustness (RQ3)}
+The robustness sets (Table~\ref{tab:robust}, Figure~\ref{fig:robust}) are where the models look least
+ready for the road. Synthetic rain is brutal: even the lightest setting, B1, cuts average mAP50 from
+$0.531$ to $0.171$, and by B3 the heaviest rain drives every model to near zero. The move to MWPD is
+almost as damaging---its clear-weather set C sits at $0.217$---but the telling comparison is between C
+and D. Real rain in MWPD (D, $0.220$) is no worse than MWPD's dry weather (C), which means the thing
+hurting the models on MWPD is not the rain at all; it is the dataset. RDD2022's potholes are distant
+and small in a vehicle's forward view, MWPD's are large and centred in a close photograph, and a
+model trained on one framing does not recognise the other. One nuance cuts across all of this and
+reinforces Section~\ref{sec:lower}: pre-training matters \emph{more} out of domain, not less. The
+from-scratch model keeps only $31\%$ of its in-domain mAP50 on C, against $48\%$ for the pre-trained
+anchor, so the generic COCO representation also buys robustness, not just in-domain accuracy.
+
+\begin{table}[t]
+\centering
+\caption{Robustness: mAP50 by test set (seed mean). The last row averages over all 12 trained
+configurations.}
+\label{tab:robust}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{lcccc}
+\toprule
+Model & A & B1 & C & D \\
+\midrule
+yolo26n (anchor)  & 0.551 & 0.182 & 0.264 & 0.248 \\
+yolo26s           & 0.567 & 0.213 & 0.219 & 0.204 \\
+from-scratch      & 0.469 & 0.102 & 0.145 & 0.164 \\
+rtdetr-l          & 0.572 & 0.287 & 0.274 & 0.231 \\
+\midrule
+all-config mean   & 0.531 & 0.171 & 0.217 & 0.220 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_robustness.pdf}
+\caption{mAP50 across environments for every configuration. All models fall together from A to B1 and
+reach zero by B3; C and D sit at a similar, much lower level than A, which points at dataset shift
+rather than weather.}
+\label{fig:robust}
+\end{figure}
+
+\subsection{What gets missed, and the operating point}
+Even the best model misses roughly half of all potholes, so it is worth asking \emph{which} ones, and
+why. Across the $12$ seed-42 models (Figure~\ref{fig:common}), only $24.3\%$ of test-A potholes are
+missed by \emph{every} model---these are the genuinely hard or ambiguously labelled cases---while
+$55.7\%$ are found by some models and missed by others, and $20.0\%$ are found by all. The union of
+all twelve finds $76\%$, far above any single model's $\sim50\%$, which is itself an argument that the
+remaining misses are not an inherent ceiling but a spread the right ensemble or training change could
+narrow. Breaking down the $254$ potholes that every model missed on A by cause is revealing: $42\%$
+produced no nearby detection at all, $35\%$ were detected but fell below the confidence threshold, and
+$23\%$ were detected with a box too misplaced to count as a match. The split shifts with size---small
+potholes mostly get no detection ($56\%$ of the small misses), large ones are more often mislocalised
+($41\%$)---and Figure~\ref{fig:hard} shows representative examples beside potholes that every model
+found, which are, unsurprisingly, larger, higher-contrast and nearer the camera.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_missed_by_all_A_s42.pdf}
+\caption{Hard cases. Top rows: potholes on test A missed by all $12$ models (yellow dashed $=$ the
+missed label, red $=$ the nearest confident box of any model). Bottom rows: potholes found by all
+$12$. The missed ones are faint, small, shadowed or low-contrast; the found ones are larger and
+clearer.}
+\label{fig:hard}
+\end{figure}
+
+Because a reporting vehicle gathers candidates that a person checks later, a missed pothole is more
+costly than a false alarm, which is an argument for moving the operating point.
+Figure~\ref{fig:opsub} makes the case. Lowering the confidence threshold from the F1-optimal to the
+F2-optimal (recall-weighted) point cuts the anchor's miss rate from $53.5\%$ to $39.4\%$ at the price
+of roughly one extra false positive per image---a trade an inspection workflow can absorb, though, as
+the figure also shows, no threshold closes the domain gap on C and D.
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}{0.49\linewidth}
+  \includegraphics[width=\linewidth]{fig_common_misses_s42.pdf}
+  \caption{How many of 12 models find each pothole.}
+  \label{fig:common}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+  \includegraphics[width=\linewidth]{fig_threshold_s42.pdf}
+  \caption{F1-optimal (open) vs.\ F2-optimal (filled).}
+  \label{fig:thr}
+\end{subfigure}
+\caption{(a) Most missed potholes are found by \emph{some} model, not none, suggesting room for
+ensembling or better training. (b) Lowering the threshold trades false positives for fewer misses, in
+the same direction for every model.}
+\label{fig:opsub}
+\end{figure}
+
+\section{Discussion}
+Three findings point the same way. Growing capacity---four times to \texttt{yolo26s}, eighteen times
+to RT-DETR-L---does not significantly raise in-domain accuracy, and the training-versus-validation
+curves show why: the network overfits a small dataset well before it runs out of capacity. The
+non-learned prior scores about zero, so the accuracy the models do reach is real, yet a from-scratch
+model already recovers $85\%$ of the anchor, so most of the task is learned from the data rather than
+inherited. And the largest lever is not an efficiency knob at all but transfer learning, with
+distillation a distant but genuine second that costs nothing at inference. Read together, these say
+that accuracy on this task is manufactured by the pre-trained representation and the labelled data,
+not by model size---which is good news for deployment, because the cheapest network is also the right
+one. The practical recommendation for \rqa\ and \rqb\ follows directly: a small, pre-trained
+\texttt{yolo26n}, optionally at $480$ resolution and distilled from a \texttt{yolo26s} teacher, run
+at a recall-weighted threshold.
+
+\textbf{Limitations.} The headline comparisons rest on two seeds, and on one seed for RT-DETR-L and
+the $960$ run. The synthetic rain is unrealistically heavy, so B1--B3 overstate how much real rain
+would cost. MWPD contains no pothole-free images, so we cannot measure false-positive behaviour out
+of domain. We did not measure INT8 quantisation or automotive-grade latency on hardware such as a
+Jetson, both of which matter for a real deployment. The from-scratch model was still improving at
+$100$ epochs, so the $+0.082$ transfer-learning gain is an upper bound at this training budget rather
+than a fixed constant. And RT-DETR-L trained with too high a learning rate, which is why we lean on
+it only as a reference.
+
+\section{Conclusion}
+A $2.5$\,M-parameter, $5.9$\,GFLOP \texttt{yolo26n} detects potholes about as accurately as models
+with four and eighteen times its compute, because the ceiling on this task is set by the data rather
+than the network. Measured against an untrained floor and a non-learned
+prior floor, both at mAP50 $\approx 0$, and a from-scratch floor of $0.469$, the pre-trained anchor's
+$0.551$ is almost all produced by training: most of what remains above from-scratch comes from
+transfer learning---the single largest factor we found---and, at no inference cost, from distillation. The open problem is robustness: every
+model collapses under rain and, more fundamentally, under the viewpoint shift between datasets, and
+the right response is more in-domain data, not a bigger model.
+
+\begin{thebibliography}{9}
+\small
+\bibitem{yolov8} G.\ Jocher, A.\ Chaurasia, and J.\ Qiu. \emph{Ultralytics YOLOv8}. Software, 2023.
+\bibitem{yolo26} Ultralytics. \emph{YOLO26}. Software and documentation, 2025.
+\bibitem{rtdetr} Y.\ Zhao et al. ``DETRs Beat YOLOs on Real-time Object Detection.'' \emph{CVPR}, 2024.
+\bibitem{kd} G.\ Hinton, O.\ Vinyals, and J.\ Dean. ``Distilling the Knowledge in a Neural Network.''
+\emph{NIPS Deep Learning Workshop}, 2015.
+\bibitem{coco} T.-Y.\ Lin et al. ``Microsoft COCO: Common Objects in Context.'' \emph{ECCV}, 2014.
+\bibitem{rdd2022} D.\ Arya, H.\ Maeda et al. ``RDD2022: A multi-national road damage dataset.'' 2022.
+\bibitem{mwpd} Multi-Weather Pothole Dataset (MWPD), Mendeley Data, doi:10.17632/s5hx9n2jc3.2.
+\end{thebibliography}
+
+\end{document}

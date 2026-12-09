@@ -9,7 +9,7 @@ ARGS ?=
 TORCH ?= cu128
 EXP ?= E1
 
-.PHONY: help env lint download inspect tag convert split rain eda data crop proposal kernel notebook notebooks train train-list evaluate speed aggregate visualize eval
+.PHONY: help env lint download inspect tag convert split rain eda data crop proposal kernel notebook notebooks train train-list evaluate speed aggregate visualize eval report-figs report-en report-ko report baseline
 
 help:
 	@echo "make env       - create deep_learning (uv, Python 3.14, with pip), install torch (TORCH=cu128|cu126|cpu) + requirements"
@@ -22,9 +22,11 @@ help:
 	@echo "make proposal  - build slides/proposal.pdf"
 	@echo "make kernel    - register deep_learning as Jupyter kernel 'deep_learning'"
 	@echo "make notebook  - rebuild and execute notebooks/01_model_overview.ipynb"
-	@echo "make notebooks - regenerate notebooks 02 (training), 03 (evaluation) and 04 (error analysis), saved without outputs"
+	@echo "make notebooks - regenerate notebooks 02 (training), 03 (evaluation), 04 (error analysis), 05 (baselines), saved without outputs"
 	@echo "make eval      - Phase 3: evaluate (accuracy, cached) + speed (timing) + aggregate (tables, figures) + visualize (example boxes, layer maps)"
 	@echo "make tag       - rebuild outputs/tag_weather.html (manual MWPD weather tags)"
+	@echo "make baseline  - lower bounds: non-learned prior + untrained-model control (no GPU / inference only)"
+	@echo "make report    - build report figures, then report/report_en.pdf and report_ko.pdf"
 	@echo "ARGS='--dry-run' or ARGS='--force' are passed to every Phase-1 script"
 
 env:
@@ -83,6 +85,7 @@ notebooks:
 	$(PY) notebooks/build_02_phase2_training.py
 	$(PY) notebooks/build_03_phase3_eval.py
 	$(PY) notebooks/build_04_error_analysis.py
+	$(PY) notebooks/build_05_from_scratch_baseline.py
 
 evaluate:
 	$(PY) -m src.eval.evaluate $(ARGS)
@@ -97,3 +100,18 @@ visualize:
 	$(PY) -m src.eval.visualize $(ARGS)
 
 eval: evaluate speed aggregate visualize
+
+baseline:
+	$(PY) -m src.eval.baseline_prior $(ARGS)
+	$(PY) -m src.eval.baseline_untrained $(ARGS)
+
+report-figs:
+	$(PY) report/build_report_figures.py
+
+report-en: report-figs
+	cd report && latexmk -pdf -interaction=nonstopmode report_en.tex
+
+report-ko: report-figs
+	cd report && latexmk -pdf -interaction=nonstopmode report_ko.tex
+
+report: report-en report-ko

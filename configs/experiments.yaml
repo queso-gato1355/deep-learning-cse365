@@ -7,6 +7,7 @@ models:
   yolov8n:    {cfg: yolov8n.yaml,    weights: yolov8n.pt}
   yolov8s:    {cfg: yolov8s.yaml,    weights: yolov8s.pt}
   yolo26n:    {cfg: yolo26n.yaml,    weights: yolo26n.pt}
+  yolo26n-scratch: {cfg: yolo26n.yaml, weights: null}      # same net, NO COCO weights -> random init (E7 lower bound)
   yolo26s:    {cfg: yolo26s.yaml,    weights: yolo26s.pt}
   yolo26n-p2: {cfg: yolo26n-p2.yaml, weights: yolo26n.pt}   # P2 branch + 1-class head start random
   rtdetr-l:   {cfg: rtdetr-l.yaml,   weights: rtdetr-l.pt}  # accuracy reference only (heavy)
@@ -60,6 +61,16 @@ experiments:
       mixup: 0.1         # [0.0] blend two mosaics (regularisation)
       degrees: 5.0       # [0.0] small rotation (camera roll)
       perspective: 0.0005  # [0.0] mild perspective (camera pitch / mounting height)
+  E7:
+    desc: "From-scratch lower bound: yolo26n, same recipe, random init (no COCO) -> value of transfer learning"
+    models: [yolo26n-scratch]
+    data: rdd
+    imgsz: [640]
+    seeds: [42, 43]
+    # weights: null in the model entry -> train.py skips model.load and sets pretrained=False.
+    # The pretrained anchor yolo26n_rdd_640 is the SAME net with COCO init, so the gap is the
+    # transfer-learning gain. From 3,160 images this is expected to land well below the anchor.
+    # Paired with the non-learned prior floor in src/eval/baseline_prior.py (results_baseline.csv).
   E0:
     desc: "Optional accuracy reference (slow, ~8 GB VRAM needs a small batch)"
     models: [rtdetr-l]
