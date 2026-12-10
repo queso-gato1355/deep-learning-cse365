@@ -13,7 +13,7 @@ sentence each. The times in brackets are estimates from the word count (~145 wor
 total is about 13.6 minutes (1966 words) — under the 15-minute limit by ~86 seconds. Read the **bold amber line** on each slide
 as the take-home sentence.
 
-**Open TODOs** — full checklist in `slides/TODO.md` (red "TODO" box on the slide, `> TODO` lines below): slide 34 (candidate models in the image to be changed), slide 36 (recording hardware to fill in). Slides 9, 10 and 33 come from the teammate's commit e5f8333 (numbers on 10 and 33 re-checked against `outputs/results`).
+**Open TODOs** — full checklist in `slides/TODO.md` (red "TODO" box on the slide, `> TODO` lines below): slide 34 (candidate models in the image to be changed). Slides 9, 10 and 33 come from the teammate's commit e5f8333 (numbers on 10 and 33 re-checked against `outputs/results`).
 
 Headline metric: **mAP50 on test set A** (IoU 0.5); recall is quoted only as "share of potholes found".
 All other test sets are also reported as mAP50. Significance rule used throughout: a difference counts
@@ -107,8 +107,6 @@ two seeds cannot tell them apart. Pothole-size AP exists only as AP50-95 (slide 
 **34 · The candidates (~30s)** — These are our candidates on the same eight scenes; yellow is ground truth, red is prediction. Distillation and resolution 960 find almost the same boxes as the baseline, so their small gains do not show in practice. At 480 the boxes barely change; at 320 the distant potholes vanish first, because they shrink to a few pixels. And every row leaves yellow boxes unmatched: that is the miss problem we just saw.
 
 **35 · Final model choice (~35s)** — We choose the winner of that score: the YOLO26-n ensemble of 640 and 480. It is clearly better than one YOLO26-n, 0.595 against 0.551. At about the CPU time of YOLO26-s, it also holds up best off-domain: 0.302 on the other dataset and 0.294 in real rain. It works because the two resolutions miss different potholes, and it needs no new training. With a tighter budget, a single YOLO26-n runs in 12 milliseconds.
-
-> **TODO (slide 36) — to be revised:** fill in the recording hardware on the slide; the embedded video is `demo_combined.mp4` (27.6 s), so this narration is timed to it.
 
 **36 · Real-time demo (~10s, video)** — Here is our pick, the 640 plus 480 ensemble, on real dashcam video: a US highway, a Korean street by day, and a Korean road at night in the rain.
 
