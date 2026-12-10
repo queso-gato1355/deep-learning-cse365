@@ -2,7 +2,7 @@
 
 Built around the professor's five questions
 (*What problem? · Why interesting? · Why hard? · Key to your approach? · How well did it work?*).
-Each slide's **speaker notes** hold a short version of the same narration.
+The 15-minute deck's **speaker notes** hold exactly the narration below (synced 2026-12-10); if you edit one, update the other.
 
 - `15min_pothole_presentation.pptx` — **38 slides**. The section numbers below are the deck's slide
   numbers.
