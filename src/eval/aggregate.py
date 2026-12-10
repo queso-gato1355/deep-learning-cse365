@@ -12,6 +12,9 @@ live in ``results_{tag}.csv`` and are compared with their untagged configuration
 Statistical rule (stated in the report): a configuration whose mean differs from the anchor
 (``configs/eval.yaml: anchor``) by less than the sum of the two seed standard deviations is marked
 "n.s." (not significant). With fewer than two seeds on either side no mark can be given ("n<2").
+The headline verdict is on mAP50 (``vs anchor (mAP50)``, see :func:`verdict`): a gain beyond the
+noise reads "better"; anything else is reported with how much compute it saves (or costs), because
+a lever that does not raise accuracy is only worth its cost reduction.
 
 Usage:
     python -m src.eval.aggregate
@@ -137,12 +140,74 @@ def pm(mean: float, std: float, n: int, digits: int = 3) -> str:
     return f"{mean:.{digits}f} ± {std:.{digits}f}" if n > 1 else f"{mean:.{digits}f}"
 
 
-def accuracy_table(res: pd.DataFrame, anchor: str) -> pd.DataFrame:
-    """Test set A accuracy per configuration (mean +- std over seeds) with n.s. marks.
+COST_COLS = {"GFLOPs_eff": "GFLOPs", "CPU FP32 ms": "CPU"}
+
+
+def cost_change(cost: dict[str, float], ref: dict[str, float]) -> str:
+    """Relative cost of a configuration against a reference, e.g. ``"-44% GFLOPs, -27% CPU"``.
+
+    Args:
+        cost: Cost per column of :data:`COST_COLS` (missing or NaN entries are skipped).
+        ref: Reference cost, same keys.
+
+    Returns:
+        Comma-separated changes, ``"same cost"`` if every change is under 1%, or ``""``.
+    """
+    parts, same = [], True
+    for col, label in COST_COLS.items():
+        c, r = cost.get(col, np.nan), ref.get(col, np.nan)
+        if pd.isna(c) or pd.isna(r) or r == 0:
+            continue
+        pct = 100 * (c - r) / r
+        same &= abs(pct) < 1
+        parts.append(f"{pct:+.0f}% {label}")
+    if not parts:
+        return ""
+    return "same cost" if same else ", ".join(parts)
+
+
+def verdict(
+    mean: float, std: float, n: int, ref_mean: float, ref_std: float, ref_n: int, cost: str = ""
+) -> str:
+    """Seed-noise verdict that reports a gain as such and pairs anything else with its cost.
+
+    A gain beyond the noise (sum of both seed stds) is ``"better (+0.044)"``. A non-significant
+    or negative difference is only worth it if it saves compute, so it is followed by the cost
+    change, e.g. ``"n.s. (-0.018); -44% GFLOPs, -27% CPU"``.
+
+    Args:
+        mean: Seed mean of the configuration.
+        std: Seed std of the configuration.
+        n: Number of seeds of the configuration.
+        ref_mean: Seed mean of the reference.
+        ref_std: Seed std of the reference.
+        ref_n: Number of seeds of the reference.
+        cost: Output of :func:`cost_change` (may be empty).
+
+    Returns:
+        Verdict label.
+    """
+    diff = mean - ref_mean
+    if n < 2 or ref_n < 2:
+        head = f"n<2 ({diff:+.3f})"
+    elif diff > std + ref_std:
+        return f"better ({diff:+.3f})"
+    else:
+        head = f"{'n.s.' if abs(diff) < std + ref_std else 'worse'} ({diff:+.3f})"
+    return f"{head}; {cost}" if cost else head
+
+
+def accuracy_table(res: pd.DataFrame, anchor: str, eff: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Test set A accuracy per configuration (mean +- std over seeds) with verdicts.
+
+    ``vs anchor (mAP50)`` is the headline verdict (see :func:`verdict`); with ``eff`` the
+    non-gains carry their cost change against the anchor. ``vs anchor (mAP50-95)`` keeps the
+    plain n.s. mark for reference.
 
     Args:
         res: Per-run results.
         anchor: Anchor configuration.
+        eff: Output of :func:`efficiency_table` for the cost change, or ``None``.
 
     Returns:
         Display table.
@@ -153,6 +218,25 @@ def accuracy_table(res: pd.DataFrame, anchor: str) -> pd.DataFrame:
         s = seed_stats(res, m, "A")
         out[name] = [pm(r["mean"], r["std"], int(r["n"])) for _, r in s.iterrows()]
         out.index = s.index
+        if m == "mAP50" and anchor in s.index:
+            a = s.loc[anchor]
+            ref = eff.loc[anchor].to_dict() if eff is not None and anchor in eff.index else {}
+            marks = {}
+            for c, r in s.iterrows():
+                if c == anchor:
+                    marks[c] = "anchor"
+                    continue
+                cost = eff.loc[c].to_dict() if eff is not None and c in eff.index else {}
+                marks[c] = verdict(
+                    r["mean"],
+                    r["std"],
+                    int(r["n"]),
+                    a["mean"],
+                    a["std"],
+                    int(a["n"]),
+                    cost_change(cost, ref),
+                )
+            out["vs anchor (mAP50)"] = pd.Series(marks)
         if m == "mAP50_95":
             out["seeds"] = s["n"].astype(int)
             out["vs anchor (mAP50-95)"] = ns_mark(s, anchor)
@@ -496,22 +580,26 @@ def fig_learning_curves(
     return fig
 
 
-def fig_fp16(res: pd.DataFrame, eff: pd.DataFrame, out: Path | None = None) -> plt.Figure | None:
+def fig_fp16(
+    res: pd.DataFrame, eff: pd.DataFrame, out: Path | None = None, metric: str = "mAP50"
+) -> plt.Figure | None:
     """Reduced precision: FP32 vs FP16 accuracy on A (seed mean) and GPU latency (batch 1).
 
     Args:
         res: Per-run results.
         eff: Output of :func:`efficiency_table`.
         out: Save path stem, or ``None``.
+        metric: Accuracy column, ``"mAP50"`` (headline) or ``"mAP50_95"``.
 
     Returns:
         Figure, or ``None`` without FP16 results.
     """
-    s16 = seed_stats(res, "mAP50_95", "A", "fp16")
+    label = "mAP50-95" if metric == "mAP50_95" else metric
+    s16 = seed_stats(res, metric, "A", "fp16")
     if s16.empty:
         log.warning("No FP16 results - FP16 figure skipped")
         return None
-    s32 = seed_stats(res, "mAP50_95", "A").loc[s16.index]
+    s32 = seed_stats(res, metric, "A").loc[s16.index]
     configs, x, w = list(s16.index), np.arange(len(s16)), 0.38
     has_speed = {"GPU FP32 ms", "GPU FP16 ms"} <= set(eff)
     fig, axes = plt.subplots(1, 1 + has_speed, figsize=(6.5 * (1 + has_speed), 4.2), squeeze=False)
@@ -522,8 +610,8 @@ def fig_fp16(res: pd.DataFrame, eff: pd.DataFrame, out: Path | None = None) -> p
         d = s16.loc[c, "mean"] - s32.loc[c, "mean"]
         top = max(s32.loc[c, "mean"] + s32.loc[c, "std"], s16.loc[c, "mean"] + s16.loc[c, "std"])
         ax.text(i, top + 0.004, f"{1000 * d:+.1f}", ha="center", fontsize=6)
-    ax.set_ylabel("mAP50-95 on A (seed mean ± std)")
-    ax.set_title("Accuracy: (FP16 - FP32) x 1000 above each pair", fontsize=9)
+    ax.set_ylabel(f"{label} on A (seed mean ± std)")
+    ax.set_title(f"{label}: (FP16 - FP32) x 1000 above each pair", fontsize=9)
     if has_speed:
         ax = axes[0][1]
         t = eff.loc[configs, ["GPU FP32 ms", "GPU FP16 ms"]]
@@ -603,9 +691,9 @@ def main() -> None:
     figs = project_path(ecfg["paths"]["figures"])
     figs.mkdir(parents=True, exist_ok=True)
     sfx = "_quick" if args.quick else ""
-    acc = accuracy_table(res, ecfg["anchor"])
-    rob = robustness_table(res)
     eff = efficiency_table(res, spd)
+    acc = accuracy_table(res, ecfg["anchor"], eff)
+    rob = robustness_table(res)
     missed = missed_table(res)
     log.info("Accuracy on A:\n%s", acc.to_string())
     log.info("Robustness (mAP50, drops):\n%s", rob.round(3).to_string())

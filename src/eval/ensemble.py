@@ -228,6 +228,12 @@ def ensemble_table(
     names = list(dict.fromkeys(both["name"]))
     a = both[both["testset"] == "A"].groupby("name")["mAP50_95"].agg(["mean", "std", "count"])
     a["std"] = a["std"].fillna(0.0)
+    a50 = both[both["testset"] == "A"].groupby("name")["mAP50"].agg(["mean", "std", "count"])
+    a50["std"] = a50["std"].fillna(0.0)
+
+    def cost_of(configs: list[str]) -> dict[str, float]:
+        return {c: sum(eff.loc[k, c] for k in configs if k in eff.index) for c in cost_cols}
+
     rows = {}
     for n in names:
         d = both[both["name"] == n]
@@ -246,13 +252,26 @@ def ensemble_table(
             r[f"{label} (A)"] = agg.pm(g.mean(), g.std() if len(g) > 1 else 0.0, len(g))
         for b in ecfg["ensemble"]["baselines"]:
             if n == b or b not in a.index:
-                r[f"vs {b}"] = "—"
-            elif a.loc[n, "count"] < 2 or a.loc[b, "count"] < 2:
-                r[f"vs {b}"] = "n<2"
+                r[f"vs {b} (mAP50)"] = r[f"vs {b} (mAP50-95)"] = "—"
+                continue
+            x, y = a50.loc[n], a50.loc[b]
+            r[f"vs {b} (mAP50)"] = agg.verdict(
+                x["mean"],
+                x["std"],
+                int(x["count"]),
+                y["mean"],
+                y["std"],
+                int(y["count"]),
+                agg.cost_change(cost_of(configs), cost_of([b])),
+            )
+            if a.loc[n, "count"] < 2 or a.loc[b, "count"] < 2:
+                r[f"vs {b} (mAP50-95)"] = "n<2"
             else:
                 diff = a.loc[n, "mean"] - a.loc[b, "mean"]
                 noise = a.loc[n, "std"] + a.loc[b, "std"]
-                r[f"vs {b}"] = "n.s." if abs(diff) < noise else ("better" if diff > 0 else "worse")
+                r[f"vs {b} (mAP50-95)"] = (
+                    "n.s." if abs(diff) < noise else ("better" if diff > 0 else "worse")
+                )
         for s in ["B1", "C", "D"]:
             g = d[d["testset"] == s]["mAP50"]
             r[f"mAP50 ({s})"] = round(g.mean(), 3) if len(g) else np.nan
@@ -263,7 +282,11 @@ def ensemble_table(
 
 
 def fig_ensemble(
-    table: pd.DataFrame, res: pd.DataFrame, spd: pd.DataFrame, out: Path | None
+    table: pd.DataFrame,
+    res: pd.DataFrame,
+    spd: pd.DataFrame,
+    out: Path | None,
+    metric: str = "mAP50",
 ) -> plt.Figure:
     """Ensembles against single models: accuracy vs cost, and precision vs recall on A.
 
@@ -274,18 +297,23 @@ def fig_ensemble(
         res: Single-run results.
         spd: Speed table.
         out: Save path stem, or ``None``.
+        metric: Accuracy on the y axis of the cost panels, ``"mAP50"`` (headline) or
+            ``"mAP50_95"``.
 
     Returns:
         Figure.
     """
+    label = "mAP50-95" if metric == "mAP50_95" else metric
+    acc_col = f"{label} (A)"
     eff = agg.efficiency_table(res, spd)
+    eff[acc_col] = agg.seed_stats(res, metric, "A")["mean"]
     singles = res[(res["precision"] == "fp32") & (res["testset"] == "A")]
     pr = singles.groupby("config")[["P", "R"]].mean()
 
     def first(col: str) -> pd.Series:
         return table[col].str.split(" ").str[0].astype(float)
 
-    mean, prec, rec = first("mAP50-95 (A)"), first("precision (A)"), first("recall (A)")
+    mean, prec, rec = first(acc_col), first("precision (A)"), first("recall (A)")
     ens = table[table["fusion"] != "—"]
     groups = list(dict.fromkeys(n.rsplit(" (", 1)[0] for n in ens.index))
     colors = {g: plt.cm.tab10(k) for k, g in enumerate(groups)}
@@ -308,11 +336,11 @@ def fig_ensemble(
             ax.set_xlabel("recall on A (at the val-fixed threshold)")
             ax.set_ylabel("precision on A")
         else:
-            ax.scatter(eff[x], eff["mAP50-95 (A)"], color="0.6", s=25)
+            ax.scatter(eff[x], eff[acc_col], color="0.6", s=25)
             for c, r in eff.iterrows():
                 ax.annotate(
                     c,
-                    (r[x], r["mAP50-95 (A)"]),
+                    (r[x], r[acc_col]),
                     fontsize=6,
                     color="0.45",
                     xytext=(3, 3),
@@ -320,7 +348,7 @@ def fig_ensemble(
                 )
             xv, yv = table[x], mean
             ax.set_xlabel(x.replace("_eff", " (actual input, summed over members)"))
-            ax.set_ylabel("mAP50-95 on A (seed mean)")
+            ax.set_ylabel(f"{label} on A (seed mean)")
             ax.set_xscale("log")  # RT-DETR is ~10x the cost of the rest
         for n, r in ens.iterrows():
             g = n.rsplit(" (", 1)[0]

@@ -78,11 +78,8 @@ def compare(base: pd.DataFrame, var: pd.DataFrame) -> pd.DataFrame:
             continue
         paired = (v - b).dropna()  # only seeds trained in both
         sb, sv = (x.std() if len(x) > 1 else 0.0 for x in (b, v))
-        diff = v.mean() - b.mean()
-        if len(b) < 2 or len(v) < 2:
-            verdict = "n<2"
-        else:
-            verdict = "n.s." if abs(diff) < sb + sv else ("better" if diff > 0 else "worse")
+        # A training-only variant keeps the inference cost of its base configuration.
+        verdict = agg.verdict(v.mean(), sv, len(v), b.mean(), sb, len(b), "same cost")
         rows[f"{name} ({s})"] = {
             "base": agg.pm(b.mean(), sb, len(b)),
             "variant": agg.pm(v.mean(), sv, len(v)),
