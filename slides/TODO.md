@@ -1,7 +1,7 @@
 # 발표 자료 남은 할 일 (TODO)
 
 > 팀 내부용. 마지막 정리: 2026-12-10. 최종 제출 2026-12-13.
-> 대상: `15min_pothole_presentation.pptx` (38장), `presentation_script.md`, `5min_pothole_presentation.pptx`.
+> 대상: `15min_pothole_presentation.pptx` (38장), `presentation_script.md`.
 > 덱에서는 **빨간 "TODO · TO BE REVISED" 상자**, 대본에서는 **`> TODO` 줄**로 같은 위치가 표시되어 있습니다.
 > 끝낸 항목은 빨간 상자와 `> TODO` 줄을 지우고, 이 파일에서도 체크하세요.
 
@@ -18,12 +18,6 @@
   - 슬라이드 오른쪽 카드의 `Hardware of the recording: [fill in]`에 영상을 돌린 CPU·GPU를 적기.
   - 영상은 `demo_combined.mp4`(27.6초, 자동 재생)로 이미 들어가 있음. 대본도 이 영상 길이에 맞춤.
   - 끝나면: 36번 빨간 상자 삭제, 대본의 `> TODO (slide 36)` 줄 삭제.
-
-- [ ] **5분 발표 (대본 + 슬라이드) 최신화**
-  - `presentation_script.md` 맨 아래 5분 대본과 `5min_pothole_presentation.pptx`가 아직 예전 수치를 씀:
-    "4–18× bigger" → 4–13× (파라미터 기준), "0.53 → 0.17" → 0.551 → 0.182,
-    "FP16 and distillation save compute" → FP16은 이 GPU에서 안 빨라짐, KD는 정확도 이득 없음.
-  - 최종 선택도 이제 **640+480 앙상블** (15분 35번과 맞출 것).
 
 ## 확인하면 좋은 것
 

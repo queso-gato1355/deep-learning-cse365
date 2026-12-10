@@ -13,7 +13,7 @@ sentence each. The times in brackets are estimates from the word count (~145 wor
 total is about 13.6 minutes (1966 words) — under the 15-minute limit by ~86 seconds. Read the **bold amber line** on each slide
 as the take-home sentence.
 
-**Open TODOs** — full checklist in `slides/TODO.md` (red "TODO" box on the slide, `> TODO` lines below): slide 34 (candidate models in the image to be changed), slide 36 (recording hardware to fill in). The 5-minute talk at the end has not been updated yet. Slides 9, 10 and 33 come from the teammate's commit e5f8333 (numbers on 10 and 33 re-checked against `outputs/results`).
+**Open TODOs** — full checklist in `slides/TODO.md` (red "TODO" box on the slide, `> TODO` lines below): slide 34 (candidate models in the image to be changed), slide 36 (recording hardware to fill in). Slides 9, 10 and 33 come from the teammate's commit e5f8333 (numbers on 10 and 33 re-checked against `outputs/results`).
 
 Headline metric: **mAP50 on test set A** (IoU 0.5); recall is quoted only as "share of potholes found".
 All other test sets are also reported as mAP50. Significance rule used throughout: a difference counts
@@ -119,8 +119,6 @@ two seeds cannot tell them apart. Pothole-size AP exists only as AP50-95 (slide 
 ---
 
 ## 5-minute talk (3 slides)
-
-> **TODO — not yet updated:** still uses the old numbers (4–18×, 0.53 → 0.17, "FP16 and distillation save compute"); align it with the 15-minute talk.
 
 **1 · Problem · interesting · hard (~1:40)** — We built a pothole detector light enough for a car. Potholes are found manually, so small ones are fixed late — but every car's camera could auto-report them, turning each car into a road sensor. It's hard: small distant targets, noisy labels, little data, and rain breaks it. The core question is efficiency.
 
