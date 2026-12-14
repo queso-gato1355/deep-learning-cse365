@@ -6,7 +6,7 @@ The 15-minute deck's **speaker notes** hold exactly the narration below (synced 
 
 - `15min_pothole_presentation.pptx` — **38 slides**. The section numbers below are the deck's slide
   numbers.
-- `5min_pothole_presentation.pptx` — **16 slides**, taken from the 15-minute deck; its speaker notes hold the 5-minute narration.
+- `5min_pothole_presentation.pptx` — **15 slides**, taken from the 15-minute deck; its narration is in `5min_presentation_script.md`.
 
 Pacing: time is set by the **narration**, not the slide count. Section dividers (12, 16, 24, 32) get one
 sentence each. The times in brackets are estimates from the word count (~145 words per minute); the total is about 12.8 minutes (1861 words) — under the 15-minute limit by about 129 seconds. Read the **bold amber line** on each slide
@@ -110,59 +110,3 @@ two seeds cannot tell them apart. Pothole-size AP exists only as AP50-95 (slide 
 **37 · Takeaways (~27s)** — RQ1: the smallest model is enough, because data, not capacity, limits us. RQ2: cut the cost with resolution 480, and raise the accuracy for free with strong augmentation, or with an ensemble if you can spend the time. FP16 and distillation gain nothing here. RQ3: off-domain everything collapses, mostly from domain shift, so the fix is data, not a bigger model.
 
 **38 · Next / closing (~29s)** — Our limits: synthetic rain is harsher than real rain, two seeds cannot resolve small differences, and we never tested on edge hardware. Next, we would train with real rain and more countries, measure INT8 latency on real hardware, and cut the miss rate with cleaner labels and recall-first thresholds. Every car could be a road sensor, if the detector is cheap enough. It is — making it reliable is the next problem. Thank you.
-
----
-
-## 5-minute talk (16 slides)
-
-Built from the 15-minute deck: same slides, figures and numbers. 649 words ≈ 4:46 including the 27.6-s demo video (narration covers its first ~10 s). Slides 4, 6 and 7 are shown only briefly; 6 and 7 share one sentence.
-
-**1 · Title (~10s)** — Hello, we are Jung Young-chan and Jo Sumin. Our question: how small and cheap can an on-vehicle pothole detector be, and still be useful?  
-*(15-min slide 1)*
-
-**2 · Problem (~24s)** — Potholes are found by inspections and citizen reports, so many are fixed late and damage cars meanwhile. Yet almost every car has a camera: if it could detect and report potholes, every car would become a free road sensor. But the car's computer is busy driving, so the detector gets only leftover compute. That makes this an efficiency problem.  
-*(15-min slide 2)*
-
-**3 · Data and approach (~32s)** — We train on RDD2022, dashcam images from six countries, keeping the pothole class: 3,160 training images. 81 percent come from Japan and India, and a quarter of the potholes are under 32 by 32 pixels, so resolution matters. We test on six sets: clear, three levels of synthetic rain, and a second dataset in normal weather and real rain. Our approach: one small baseline, one efficiency lever changed at a time, and cost measured as real CPU time.  
-*(15-min slide 5)*
-
-**4 · Architecture (~10s)** — Our baseline is YOLO26-nano: a convolutional backbone, a neck that fuses three scales, and heads that predict boxes on 80, 40 and 20 cell grids.  
-*(15-min slide 7)*
-
-**5 · Why YOLO (~27s)** — Why this model? Its pretrained convolutions look for edges and texture, so three thousand images are enough. The three-scale neck covers potholes from a few pixels to the whole frame, and the fine stride-8 grid keeps small ones visible. It is one-stage and NMS-free, so CPU time is just the network. And the same design comes in several sizes, so we can change only the size.  
-*(15-min slide 8)*
-
-**6 · KD diagram (~7s)** — We also test two add-ons: distillation, where a bigger teacher guides the nano model in training,  
-*(15-min slide 9)*
-
-**7 · Ensemble diagram (~7s)** — and an ensemble, where two nano models see the same frame and their boxes are averaged.  
-*(15-min slide 10)*
-
-**8 · RQ1 · Model family (~19s)** — RQ1: how small can it be? At the same cost YOLO26-n beats YOLOv8-n, 0.551 against 0.527 mAP50. YOLO26-s, four times larger, gains only within seed noise, and RT-DETR needs ten times the CPU time. The smallest model is enough: our bottleneck is data, not capacity.  
-*(15-min slide 14)*
-
-**9 · RQ2 · All levers (~19s)** — RQ2: which lever costs least? Three worked. Resolution 480 cuts CPU time by 27 percent without a significant loss. Strong augmentation raises accuracy for free. And ensembles raise it most. We also tried 320 pixels, cropping, a small-object head, distillation and half precision; none paid off here.  
-*(15-min slide 17)*
-
-**10 · RQ2 · Ensembles (~12s)** — The ensemble of YOLO26-n at 640 and 480 reaches 0.595, clearly above the baseline, because the two resolutions miss different potholes. The price is time: about 20 milliseconds on CPU.  
-*(15-min slide 23)*
-
-**11 · RQ3 · Other domains (~19s)** — RQ3: does it stay reliable? No. Off clear, in-domain data every model collapses: the baseline falls from 0.551 to 0.264 on the other dataset and 0.248 in real rain. Real rain is no harder than normal weather there, so the main problem is domain shift.  
-*(15-min slide 26)*
-
-**12 · RQ3 · Missed by all (~9s)** — And a quarter of the potholes are missed by all twelve models: faint, shadowed or patched, hard even for a person.  
-*(15-min slide 30)*
-
-**13 · Efficiency score (~11s)** — To choose, we combine accuracy, GFLOPs and CPU time into one score, with half the weight on accuracy. The two nano ensembles come first; RT-DETR is last.  
-*(15-min slide 33)*
-
-**14 · Final choice (~31s)** — Our pick is the 640 plus 480 ensemble, for three reasons. It ranks first on that score. It is clearly better than one nano model, 0.595 against 0.551, at 20 milliseconds on CPU, about 50 frames per second. And it holds up best off-domain: 0.302 on the other dataset and 0.294 in real rain, above the baseline and YOLO26-s. It needs no new training. On a tighter budget, one YOLO26-n runs in 12 milliseconds.  
-*(15-min slide 35)*
-
-**15 · Demo (~28s, video)** — Here is our pick on real dashcam video: a US highway, a Korean street by day, and a Korean road at night in the rain.  
-*(15-min slide 36)*
-
-**16 · Closing (~21s)** — Our limits: synthetic rain is harsher than real rain, two seeds cannot resolve small differences, and we did not measure on vehicle hardware. Next, we would train with real rain and more countries and measure on-vehicle latency. The detector is cheap enough; making it reliable is the next problem. Thank you.  
-*(15-min slide 38)*
-
-*Running total ≈ 4:46.*
